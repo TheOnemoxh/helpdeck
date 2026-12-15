@@ -1,0 +1,83 @@
+"""Engine, sessions and the tenant context that drives PostgreSQL Row-Level Security.
+
+Every tenant-scoped table has a policy ``tenant_id = current_setting('app.tenant_id')``.
+The application connects with a role that does NOT bypass RLS, and we set the setting with
+``set_config(..., is_local => true)`` so it lives only for the current transaction. A request
+that forgets to set it sees zero rows instead of everyone's rows: the system fails closed.
+"""
+
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.pool import NullPool
+
+from app.core.config import get_settings
+
+_engine: AsyncEngine | None = None
+_sessionmaker: async_sessionmaker[AsyncSession] | None = None
+
+
+def get_engine() -> AsyncEngine:
+    global _engine, _sessionmaker
+    if _engine is None:
+        _engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
+        _sessionmaker = async_sessionmaker(_engine, expire_on_commit=False)
+    return _engine
+
+
+def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
+    get_engine()
+    assert _sessionmaker is not None
+    return _sessionmaker
+
+
+def make_worker_sessionmaker() -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
+    """Celery tasks run their own event loop, so they get a fresh engine without pooling."""
+    engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def set_tenant(session: AsyncSession, tenant_id: uuid.UUID) -> None:
+    await session.execute(
+        text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)}
+    )
+    session.info["tenant_id"] = tenant_id
+
+
+class UnitOfWork:
+    """One transaction per request. Side effects (Celery jobs) run only after commit."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+        self._after_commit: list[Callable[[], Any]] = []
+
+    def after_commit(self, fn: Callable[[], Any]) -> None:
+        self._after_commit.append(fn)
+
+    async def run_after_commit(self) -> None:
+        for fn in self._after_commit:
+            result = fn()
+            if isinstance(result, Awaitable):
+                await result
+        self._after_commit.clear()
+
+
+@asynccontextmanager
+async def unit_of_work(
+    maker: async_sessionmaker[AsyncSession] | None = None,
+) -> AsyncIterator[UnitOfWork]:
+    maker = maker or get_sessionmaker()
+    async with maker() as session:
+        uow = UnitOfWork(session)
+        async with session.begin():
+            yield uow
+        await uow.run_after_commit()
