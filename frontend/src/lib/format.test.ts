@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatDuration, slaInfo } from './format'
+import { formatDuration, slaInfo, timeAgo } from './format'
 
 const MIN = 60_000
 const start = Date.UTC(2026, 0, 1, 12, 0)
@@ -53,5 +53,16 @@ describe('formatDuration', () => {
     [60 * 24 * 3, '3 d'],
   ])('%d minutes reads as %s', (minutes, expected) => {
     expect(formatDuration(minutes)).toBe(expected)
+  })
+})
+
+describe('timeAgo', () => {
+  it('never shows past events in the future when clocks drift', () => {
+    expect(timeAgo(iso(start + 2000), start)).toBe('just now')
+  })
+
+  it('uses the largest sensible unit', () => {
+    expect(timeAgo(iso(start - 5 * MIN), start)).toBe('5 minutes ago')
+    expect(timeAgo(iso(start - 26 * 60 * MIN), start)).toBe('yesterday')
   })
 })
