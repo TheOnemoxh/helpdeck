@@ -1,0 +1,39 @@
+@import '@fontsource-variable/public-sans';
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Public Sans Variable', system-ui, sans-serif;
+  --color-canvas: #f3f5f8;
+  --color-surface: #ffffff;
+  --color-ink: #172036;
+  --color-muted: #5e6a7e;
+  --color-line: #dce1e8;
+  --color-signal: #1f4fd1;
+  --color-signal-soft: #e6edfc;
+  --color-ok: #23805a;
+  --color-risk: #b86e00;
+  --color-breach: #c2323b;
+}
+
+@layer base {
+  html {
+    font-feature-settings: 'tnum' 1;
+  }
+  body {
+    @apply bg-canvas text-ink antialiased;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-signal);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0ms !important;
+      animation-duration: 0ms !important;
+    }
+  }
+}
