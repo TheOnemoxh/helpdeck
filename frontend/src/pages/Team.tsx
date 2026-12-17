@@ -35,7 +35,7 @@ export function TeamPage() {
     queryClient.invalidateQueries({ queryKey: ['invitations'] }),
   ])
   const invite = useMutation({
-    mutationFn: () => post('/invitations', { email, role }),
+    mutationFn: () => post<Invitation>('/invitations', { email, role }),
     onSuccess: async () => {
       setEmail('')
       await refresh()
@@ -78,8 +78,15 @@ export function TeamPage() {
               </Button>
             </form>
             <p className="mt-2 text-sm text-muted">{ROLE_HELP[role]}. The invitation link is valid for 7 days.</p>
-            <div className="mt-3">
+            <div className="mt-3 space-y-3">
               <ErrorText error={invite.error} />
+              {invite.data?.invite_url && (
+                <div className="rounded-md border border-ok/30 bg-emerald-50 p-4 text-sm">
+                  <p className="font-semibold">Invitation created for {invite.data.email}</p>
+                  <p className="mt-1 text-muted">This demo does not send e-mail. Open the link in a private window to join as them.</p>
+                  <code className="mt-2 block break-all rounded bg-surface px-2 py-1.5 font-mono text-xs">{invite.data.invite_url}</code>
+                </div>
+              )}
             </div>
           </Panel>
         )}

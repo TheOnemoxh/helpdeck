@@ -22,6 +22,7 @@ class BillingOut(BaseModel):
     tickets_this_month: int
     plans: list[PlanInfo]
     billing_enabled: bool
+    demo_mode: bool
 
 
 class CheckoutIn(BaseModel):

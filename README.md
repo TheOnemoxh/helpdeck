@@ -105,11 +105,26 @@ def verify(secret: str, body: bytes, header: str) -> bool:
     return hmac.compare_digest(expected.hexdigest(), parts["v1"])
 ```
 
+## Serverless deployment profile
+
+The same code runs on a long-lived stack (Docker Compose: API, Celery worker, Beat, Redis) or on serverless functions with only PostgreSQL. Switching is configuration, not a fork:
+
+| Setting | Containers | Serverless (Vercel + Supabase) |
+| --- | --- | --- |
+| `HELPDECK_JOB_MODE` | `celery`: emails and webhooks go to a worker | `inline`: run after the transaction commits, inside the request; failures never fail the request |
+| `HELPDECK_RATE_LIMIT_BACKEND` | `redis` | `postgres`: fixed-window counters in `rate_limit_counters` |
+| `HELPDECK_DB_TRANSACTION_POOLER` | `false`: pooled connections | `true`: no client pool, no prepared-statement cache (safe behind Supavisor/PgBouncer) |
+| SLA watchdog and webhook retries | Celery Beat every minute | A Vercel Cron call to `GET /api/v1/internal/cron` (Bearer `HELPDECK_CRON_SECRET`), plus an on-read check when the dashboard loads |
+| `HELPDECK_EMAIL_BACKEND` | `smtp` | `log` in the public demo |
+| `HELPDECK_DEMO_MODE` | `false` | `true`: invitation links are shown on screen and plans switch without a payment |
+
+On hosted PostgreSQL, migration `0003` also revokes every privilege of Supabase's `anon` and `authenticated` roles, so the auto-generated Data API cannot reach tenant tables. The API connects as `helpdeck_app`, which has no `BYPASSRLS`, exactly as in local development.
+
 ## Tests
 
 | Suite | Command | What it covers |
 | --- | --- | --- |
-| Backend (80 tests, 95% coverage) | `cd backend && uv run pytest --cov=app` | Runs against real PostgreSQL and Redis: isolation, auth flows, token reuse, RBAC matrix, invitations, plan limits, SLA watchdog, webhook signing and retries, Stripe signatures and idempotency |
+| Backend (87 tests, 93% coverage) | `cd backend && uv run pytest --cov=app` | Runs against real PostgreSQL and Redis: isolation, auth flows, token reuse, RBAC matrix, invitations, plan limits, SLA watchdog, webhook signing and retries, Stripe signatures and idempotency, serverless mode (inline jobs, cron, Postgres rate limits) |
 | Frontend unit | `cd frontend && npm test` | SLA clock logic, the API client's single-flight token refresh, accessible components |
 | End-to-end | `cd frontend && npx playwright test` | A new workspace triages a ticket from creation to first reply; two workspaces cannot see each other |
 

@@ -29,8 +29,9 @@ from app.main import app
 from app.services import jobs
 
 TABLES = (
-    "audit_events, webhook_deliveries, webhook_endpoints, comments, tickets, api_keys, "
-    "invitations, refresh_tokens, memberships, sla_policies, users, tenants, stripe_events"
+    "rate_limit_counters, audit_events, webhook_deliveries, webhook_endpoints, comments, "
+    "tickets, api_keys, invitations, refresh_tokens, memberships, sla_policies, users, "
+    "tenants, stripe_events"
 )
 
 

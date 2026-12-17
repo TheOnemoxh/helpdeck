@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { useSearchParams } from 'react-router'
 import { Button, ErrorText, PageHeader, Panel, Spinner } from '../components/ui'
@@ -35,6 +35,14 @@ export function BillingPage() {
     mutationFn: (plan: Plan) => post<{ url: string }>('/billing/checkout', { plan }),
     onSuccess: ({ url }) => redirect(url),
   })
+  const queryClient = useQueryClient()
+  const demoSwitch = useMutation({
+    mutationFn: (plan: Plan) => post<Billing>('/billing/demo-plan', { plan }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(['billing'], data)
+      return queryClient.invalidateQueries({ queryKey: ['me'] })
+    },
+  })
   const portal = useMutation({
     mutationFn: () => post<{ url: string }>('/billing/portal'),
     onSuccess: ({ url }) => redirect(url),
@@ -66,7 +74,9 @@ export function BillingPage() {
       )}
       {!b.billing_enabled && (
         <p className="mb-6 rounded-md border border-line bg-surface px-4 py-3 text-sm text-muted">
-          Payments are not configured on this server. Add Stripe test keys to enable upgrades.
+          {b.demo_mode
+            ? 'This is a public demo, so plans switch instantly without payment. With Stripe keys configured, the same buttons open Stripe Checkout.'
+            : 'Payments are not configured on this server. Add Stripe test keys to enable upgrades.'}
         </p>
       )}
       <div className="space-y-6">
@@ -76,7 +86,7 @@ export function BillingPage() {
             <Usage label="Tickets" used={b.tickets_this_month} limit={current.tickets_per_month} />
           </div>
         </Panel>
-        <ErrorText error={checkout.error ?? portal.error} />
+        <ErrorText error={checkout.error ?? portal.error ?? demoSwitch.error} />
         <div className="grid gap-4 md:grid-cols-3">
           {b.plans.map((p) => (
             <section
@@ -97,6 +107,10 @@ export function BillingPage() {
               <div className="mt-5">
                 {p.plan === b.plan ? (
                   <p className="text-sm font-semibold text-signal">Current plan</p>
+                ) : owner && !b.billing_enabled && b.demo_mode ? (
+                  <Button className="w-full" variant={p.plan === 'free' ? 'secondary' : 'primary'} disabled={demoSwitch.isPending} onClick={() => demoSwitch.mutate(p.plan)}>
+                    Switch to {p.plan[0].toUpperCase() + p.plan.slice(1)}
+                  </Button>
                 ) : p.plan !== 'free' && owner ? (
                   <Button className="w-full" disabled={!b.billing_enabled || checkout.isPending} onClick={() => checkout.mutate(p.plan)}>
                     Switch to {p.plan[0].toUpperCase() + p.plan.slice(1)}

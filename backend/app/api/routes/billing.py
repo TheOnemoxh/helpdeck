@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.api.deps import Principal, UoW, require
 from app.core.config import get_settings
-from app.core.errors import AppError, Unauthorized
+from app.core.errors import AppError, NotFound, Unauthorized
 from app.core.permissions import Permission
 from app.core.plans import PLAN_LIMITS
 from app.db.session import set_tenant
@@ -56,6 +56,7 @@ async def billing_overview(uow: UoW, principal: Reader) -> BillingOut:
             for p, lim in PLAN_LIMITS.items()
         ],
         billing_enabled=get_settings().stripe_enabled,
+        demo_mode=get_settings().demo_mode,
     )
 
 
@@ -80,6 +81,19 @@ async def checkout(body: CheckoutIn, uow: UoW, principal: Owner, gateway: Gatewa
         cancel_url=f"{frontend}/billing?checkout=cancelled",
     )
     return RedirectOut(url=url)
+
+
+@router.post("/demo-plan", response_model=BillingOut)
+async def switch_plan_without_payment(body: CheckoutIn, uow: UoW, principal: Owner) -> BillingOut:
+    """Public demo only: changes the plan directly so visitors can see the limits change."""
+    if not get_settings().demo_mode:
+        raise NotFound("Not found")
+    tenant = await tenant_service.get_tenant(uow.session, principal.tenant_id)
+    await _apply_plan(
+        uow, tenant, body.plan, "active" if body.plan is not Plan.FREE else None, "demo"
+    )
+    await uow.session.flush()
+    return await billing_overview(uow, principal)
 
 
 @router.post("/portal", response_model=RedirectOut)

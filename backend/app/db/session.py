@@ -26,10 +26,25 @@ _engine: AsyncEngine | None = None
 _sessionmaker: async_sessionmaker[AsyncSession] | None = None
 
 
+def _engine_options() -> dict[str, Any]:
+    settings = get_settings()
+    if not settings.db_transaction_pooler:
+        return {"pool_pre_ping": True}
+    # Serverless functions are short-lived: let the external pooler own the connections, and
+    # give every prepared statement a unique name because transactions share server sessions.
+    return {
+        "poolclass": NullPool,
+        "connect_args": {
+            "statement_cache_size": 0,
+            "prepared_statement_name_func": lambda: f"__hd_{uuid.uuid4().hex}__",
+        },
+    }
+
+
 def get_engine() -> AsyncEngine:
     global _engine, _sessionmaker
     if _engine is None:
-        _engine = create_async_engine(get_settings().database_url, pool_pre_ping=True)
+        _engine = create_async_engine(get_settings().database_url, **_engine_options())
         _sessionmaker = async_sessionmaker(_engine, expire_on_commit=False)
     return _engine
 
@@ -42,7 +57,10 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 
 def make_worker_sessionmaker() -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
     """Celery tasks run their own event loop, so they get a fresh engine without pooling."""
-    engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+    options = _engine_options()
+    options["poolclass"] = NullPool
+    options.pop("pool_pre_ping", None)
+    engine = create_async_engine(get_settings().database_url, **options)
     return engine, async_sessionmaker(engine, expire_on_commit=False)
 
 

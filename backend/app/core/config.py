@@ -39,6 +39,18 @@ class Settings(BaseSettings):
     smtp_port: int = 1025
     mail_from: str = "Helpdeck <no-reply@helpdeck.local>"
 
+    # Deployment profile. "celery" runs jobs on a worker; "inline" runs them in the API process
+    # right after the transaction commits (for serverless hosts such as Vercel).
+    job_mode: Literal["celery", "inline"] = "celery"
+    rate_limit_backend: Literal["redis", "postgres"] = "redis"
+    email_backend: Literal["smtp", "log"] = "smtp"
+    # Behind a transaction-mode pooler (Supabase Supavisor, PgBouncer) prepared statements
+    # must not be cached per connection.
+    db_transaction_pooler: bool = False
+    # Public demo: plans can be switched without payment and invitation links are returned.
+    demo_mode: bool = False
+    cron_secret: SecretStr = SecretStr("")
+
     rate_limit_per_minute: int = 120
     login_rate_limit_per_minute: int = 10
 

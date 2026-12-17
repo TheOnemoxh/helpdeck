@@ -199,7 +199,7 @@ async def list_invitations(uow: UoW, _: Manager) -> list[Invitation]:
 @router.post("/invitations", response_model=InvitationOut, status_code=status.HTTP_201_CREATED)
 async def invite(
     body: InvitationCreate, uow: UoW, principal: Manager, request: Request
-) -> Invitation:
+) -> InvitationOut:
     if not can_assign_role(principal.role, body.role):
         raise Forbidden(f"You cannot invite someone as {body.role.value}")
     session = uow.session
@@ -247,7 +247,10 @@ async def invite(
         data={"email": email_addr, "role": body.role.value},
         ip=client_ip(request),
     )
-    return invitation
+    out = InvitationOut.model_validate(invitation)
+    if get_settings().demo_mode:
+        out.invite_url = link
+    return out
 
 
 @router.delete("/invitations/{invitation_id}", status_code=status.HTTP_204_NO_CONTENT)

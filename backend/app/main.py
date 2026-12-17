@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
 
-from app.api.routes import auth, billing, team, tickets, webhooks
+from app.api.routes import auth, billing, internal, team, tickets, webhooks
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging
@@ -44,7 +44,7 @@ def create_app() -> FastAPI:
     install_error_handlers(app)
 
     api = APIRouter(prefix="/api/v1")
-    for module in (auth, tickets, team, webhooks, billing):
+    for module in (auth, tickets, team, webhooks, billing, internal):
         api.include_router(module.router)
     app.include_router(api)
 
@@ -56,7 +56,8 @@ def create_app() -> FastAPI:
     async def readyz() -> dict[str, str]:
         async with get_engine().connect() as conn:
             await conn.execute(text("SELECT 1"))
-        await get_redis().ping()
+        if settings.rate_limit_backend == "redis" or settings.job_mode == "celery":
+            await get_redis().ping()
         return {"status": "ready"}
 
     @app.get("/metrics", include_in_schema=False)

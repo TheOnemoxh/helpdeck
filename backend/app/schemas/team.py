@@ -32,6 +32,8 @@ class InvitationOut(BaseModel):
     expires_at: datetime
     accepted_at: datetime | None
     created_at: datetime
+    # Only returned by the public demo, which sends no real e-mail.
+    invite_url: str | None = None
 
 
 class InvitationPreview(BaseModel):

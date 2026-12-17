@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy import and_, func, or_, select
 
 from app.api.deps import Principal, UoW, client_ip, require
+from app.core.config import get_settings
 from app.core.permissions import Permission
 from app.models import Comment, Ticket
 from app.models.enums import TicketPriority, TicketStatus
@@ -16,7 +17,7 @@ from app.schemas.tickets import (
     TicketStats,
     TicketUpdate,
 )
-from app.services import audit, events
+from app.services import audit, events, sla
 from app.services import tenants as tenant_service
 from app.services import tickets as svc
 from app.services.pagination import decode_cursor, encode_cursor
@@ -70,8 +71,11 @@ async def list_tickets(
 
 
 @router.get("/stats", response_model=TicketStats)
-async def ticket_stats(uow: UoW, _: Reader) -> TicketStats:
+async def ticket_stats(uow: UoW, principal: Reader) -> TicketStats:
     session = uow.session
+    if get_settings().job_mode == "inline":
+        # Without a worker, the dashboard refresh doubles as this tenant's SLA watchdog.
+        await sla.check_tenant(uow, principal.tenant_id)
     by_status = dict(
         (await session.execute(select(Ticket.status, func.count()).group_by(Ticket.status))).all()
     )

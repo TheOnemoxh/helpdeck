@@ -81,6 +81,7 @@ export interface Invitation {
   expires_at: string
   accepted_at: string | null
   created_at: string
+  invite_url?: string | null
 }
 
 export interface SlaPolicy {
@@ -146,4 +147,5 @@ export interface Billing {
   tickets_this_month: number
   plans: PlanInfo[]
   billing_enabled: boolean
+  demo_mode: boolean
 }
