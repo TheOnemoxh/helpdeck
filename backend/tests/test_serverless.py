@@ -68,7 +68,7 @@ async def test_failed_inline_delivery_does_not_fail_request_and_cron_retries(
     res = await client.get(
         "/api/v1/internal/cron", headers={"Authorization": "Bearer cron-test-secret"}
     )
-    assert res.json() == {"sla_breached": 0, "webhooks_retried": 1}
+    assert res.json() == {"sla_breached": 0, "webhooks_retried": 1, "demo_reset": True}
     deliveries = (
         await client.get(f"/api/v1/webhooks/{hook['id']}/deliveries", headers=owner.headers)
     ).json()

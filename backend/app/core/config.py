@@ -3,8 +3,10 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_DEFAULT_JWT_SECRET = "change-me-in-production-please-32b"  # noqa: S105  (refused in production)
 
 
 class Settings(BaseSettings):
@@ -22,7 +24,7 @@ class Settings(BaseSettings):
     migration_database_url: str = "postgresql+asyncpg://helpdeck:helpdeck@localhost:5432/helpdeck"
     redis_url: str = "redis://localhost:6379/0"
 
-    jwt_secret: SecretStr = SecretStr("change-me-in-production-please-32b")
+    jwt_secret: SecretStr = SecretStr(_DEFAULT_JWT_SECRET)
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 15
     refresh_token_days: int = 14
@@ -50,9 +52,34 @@ class Settings(BaseSettings):
     # Public demo: plans can be switched without payment and invitation links are returned.
     demo_mode: bool = False
     cron_secret: SecretStr = SecretStr("")
+    # Bearer token for /metrics. In production the endpoint is hidden unless this is set.
+    metrics_token: SecretStr = SecretStr("")
+    # Header carrying the real client IP, set by a trusted proxy that overwrites it
+    # (e.g. "x-real-ip" on Vercel). Empty means the TCP peer address.
+    client_ip_header: str = ""
 
     rate_limit_per_minute: int = 120
     login_rate_limit_per_minute: int = 10
+
+    @model_validator(mode="after")
+    def _refuse_unsafe_production_config(self) -> "Settings":
+        if self.environment != "production":
+            return self
+        problems = []
+        jwt_secret = self.jwt_secret.get_secret_value()
+        if jwt_secret == _DEFAULT_JWT_SECRET or len(jwt_secret) < 32:
+            problems.append("HELPDECK_JWT_SECRET must be a random value of at least 32 characters")
+        if ":helpdeck_app@" in self.database_url or "@localhost" in self.database_url:
+            problems.append("HELPDECK_DATABASE_URL still uses the local development credentials")
+        for name in ("cron_secret", "metrics_token"):
+            value = getattr(self, name).get_secret_value()
+            if value and len(value) < 32:
+                problems.append(f"HELPDECK_{name.upper()} must be at least 32 characters")
+        if any(origin == "*" for origin in self.cors_origins):
+            problems.append("HELPDECK_CORS_ORIGINS must list explicit origins")
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
 
     @property
     def is_production(self) -> bool:

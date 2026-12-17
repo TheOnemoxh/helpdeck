@@ -1,6 +1,7 @@
-from typing import Annotated
+import uuid
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
 from sqlalchemy import and_, func, or_, select
 
 from app.api.deps import Principal, UoW, client_ip, require
@@ -22,6 +23,8 @@ from app.services import tenants as tenant_service
 from app.services import tickets as svc
 from app.services.pagination import decode_cursor, encode_cursor
 
+TicketNumber = Annotated[int, Path(ge=1, le=2_147_483_647)]
+
 router = APIRouter(prefix="/tickets", tags=["tickets"])
 
 Reader = Annotated[Principal, Depends(require(Permission.TICKET_READ))]
@@ -34,7 +37,9 @@ async def list_tickets(
     _: Reader,
     status_: Annotated[TicketStatus | None, Query(alias="status")] = None,
     priority: TicketPriority | None = None,
-    assignee_id: str | None = Query(default=None, description="A user id, or 'none'"),
+    assignee_id: uuid.UUID | Literal["none"] | None = Query(
+        default=None, description="A user id, or 'none'"
+    ),
     breached: bool | None = None,
     q: str | None = Query(default=None, max_length=200),
     cursor: str | None = None,
@@ -142,13 +147,13 @@ async def create_ticket(
 
 
 @router.get("/{number}", response_model=TicketOut)
-async def get_ticket(number: int, uow: UoW, _: Reader) -> Ticket:
+async def get_ticket(number: TicketNumber, uow: UoW, _: Reader) -> Ticket:
     return await svc.get_by_number(uow, number)
 
 
 @router.patch("/{number}", response_model=TicketOut)
 async def update_ticket(
-    number: int, body: TicketUpdate, uow: UoW, principal: Writer, request: Request
+    number: TicketNumber, body: TicketUpdate, uow: UoW, principal: Writer, request: Request
 ) -> Ticket:
     ticket = await svc.get_by_number(uow, number, lock=True)
     changes = body.model_dump(exclude_unset=True)
@@ -195,7 +200,7 @@ async def update_ticket(
 
 @router.delete("/{number}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_ticket(
-    number: int,
+    number: TicketNumber,
     uow: UoW,
     principal: Annotated[Principal, Depends(require(Permission.TICKET_DELETE))],
     request: Request,
@@ -214,7 +219,7 @@ async def delete_ticket(
 
 
 @router.get("/{number}/comments", response_model=list[CommentOut])
-async def list_comments(number: int, uow: UoW, principal: Reader) -> list[Comment]:
+async def list_comments(number: TicketNumber, uow: UoW, principal: Reader) -> list[Comment]:
     ticket = await svc.get_by_number(uow, number)
     stmt = select(Comment).where(Comment.ticket_id == ticket.id).order_by(Comment.created_at)
     if not principal.can(Permission.COMMENT_INTERNAL):
@@ -224,7 +229,7 @@ async def list_comments(number: int, uow: UoW, principal: Reader) -> list[Commen
 
 @router.post("/{number}/comments", response_model=CommentOut, status_code=status.HTTP_201_CREATED)
 async def add_comment(
-    number: int, body: CommentCreate, uow: UoW, principal: Writer, request: Request
+    number: TicketNumber, body: CommentCreate, uow: UoW, principal: Writer, request: Request
 ) -> Comment:
     ticket = await svc.get_by_number(uow, number, lock=True)
     comment = Comment(

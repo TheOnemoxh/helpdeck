@@ -113,4 +113,10 @@ def require_user(principal: CurrentPrincipal) -> uuid.UUID:
 
 
 def client_ip(request: Request) -> str | None:
+    """The caller's IP: from the trusted proxy header when one is configured, else the peer."""
+    header = get_settings().client_ip_header
+    if header:
+        value = request.headers.get(header, "").split(",")[0].strip()
+        if value:
+            return value[:64]
     return request.client.host if request.client else None

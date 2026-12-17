@@ -1,19 +1,25 @@
-"""Creates a demo workspace with a realistic queue. Run: python -m app.scripts.seed"""
+"""Creates a demo workspace with a realistic queue. Run: python -m app.scripts.seed
+
+With demo mode on, the scheduled job calls `reset_demo()` daily so the public demo account
+always starts from the same state, whatever visitors changed.
+"""
 
 import asyncio
 import random
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.security import hash_password
 from app.db.session import get_engine, unit_of_work
-from app.models import Comment, Membership, SlaPolicy, Ticket, User
+from app.models import Comment, Membership, SlaPolicy, Tenant, Ticket, User
 from app.models.enums import Plan, Role, TicketPriority, TicketStatus
 from app.services.tenants import create_tenant
 
 DEMO_PASSWORD = "helpdeck-demo-2026"  # noqa: S105  (public demo account)
 DOMAIN = "northwind-demo.com"
+DEMO_SLUG = "northwind-outfitters"  # slugs are immutable, so this always names the seeded tenant
 
 TEAM = [
     ("Ana Restrepo", "ana", Role.ADMIN),
@@ -50,13 +56,21 @@ SUBJECTS = [
 CUSTOMERS = ["camila.r", "jorge.p", "valentina", "andres.m", "sofia.l", "felipe", "daniela.c"]
 
 
-async def seed() -> None:
+async def reset_demo(maker: async_sessionmaker[AsyncSession] | None = None) -> None:
+    """Deletes the seeded workspace and demo users (everything cascades), then seeds again."""
+    async with unit_of_work(maker) as uow:
+        await uow.session.execute(delete(Tenant).where(Tenant.slug == DEMO_SLUG))
+        await uow.session.execute(delete(User).where(User.email.like(f"%@{DOMAIN}")))
+    await seed(maker)
+
+
+async def seed(maker: async_sessionmaker[AsyncSession] | None = None) -> bool:
+    """Returns False if the demo workspace already exists."""
     rng = random.Random(7)  # noqa: S311  (deterministic demo data, not security)
-    async with unit_of_work() as uow:
+    async with unit_of_work(maker) as uow:
         session = uow.session
         if await session.scalar(select(User.id).where(User.email == f"demo@{DOMAIN}")):
-            print("Demo workspace already exists.")
-            return
+            return False
         owner = User(
             email=f"demo@{DOMAIN}", name="Alex Rivera", password_hash=hash_password(DEMO_PASSWORD)
         )
@@ -133,9 +147,17 @@ async def seed() -> None:
                     )
                 )
         tenant.ticket_seq = len(SUBJECTS)
+    return True
+
+
+async def main() -> None:
+    created = await seed()
     await get_engine().dispose()
-    print(f"Demo workspace ready. Sign in as demo@{DOMAIN} / {DEMO_PASSWORD}")
+    if created:
+        print(f"Demo workspace ready. Sign in as demo@{DOMAIN} / {DEMO_PASSWORD}")
+    else:
+        print("Demo workspace already exists.")
 
 
 if __name__ == "__main__":
-    asyncio.run(seed())
+    asyncio.run(main())

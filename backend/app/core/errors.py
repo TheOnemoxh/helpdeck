@@ -2,6 +2,7 @@
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DataError
 
 
 class AppError(Exception):
@@ -53,4 +54,12 @@ def install_error_handlers(app: FastAPI) -> None:
             status_code=exc.status_code,
             content={"detail": exc.detail, "code": exc.code},
             headers=headers,
+        )
+
+    @app.exception_handler(DataError)
+    async def _handle_bad_value(_: Request, __: DataError) -> JSONResponse:
+        # A value PostgreSQL cannot store (out-of-range number, malformed id) is the client's
+        # mistake: answer 422 without echoing database details.
+        return JSONResponse(
+            status_code=422, content={"detail": "Invalid value", "code": "invalid_value"}
         )

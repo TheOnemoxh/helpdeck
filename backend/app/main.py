@@ -1,14 +1,16 @@
+import hmac
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Annotated
 
-from fastapi import APIRouter, FastAPI, Response
+from fastapi import APIRouter, FastAPI, Header, Response
 from fastapi.middleware.cors import CORSMiddleware
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
 
 from app.api.routes import auth, billing, internal, team, tickets, webhooks
 from app.core.config import get_settings
-from app.core.errors import install_error_handlers
+from app.core.errors import NotFound, Unauthorized, install_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import ObservabilityMiddleware
 from app.core.redis import close_redis, get_redis
@@ -61,7 +63,13 @@ def create_app() -> FastAPI:
         return {"status": "ready"}
 
     @app.get("/metrics", include_in_schema=False)
-    async def metrics() -> Response:
+    async def metrics(authorization: Annotated[str | None, Header()] = None) -> Response:
+        token = settings.metrics_token.get_secret_value()
+        if token:
+            if not hmac.compare_digest(authorization or "", f"Bearer {token}"):
+                raise Unauthorized("Invalid metrics token")
+        elif settings.is_production:
+            raise NotFound("Not found")
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     return app

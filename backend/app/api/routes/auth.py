@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 
-from app.api.deps import CurrentPrincipal, UoW, require_user
+from app.api.deps import CurrentPrincipal, UoW, client_ip, require_user
 from app.core.config import get_settings
 from app.core.errors import Conflict, Forbidden, ServiceUnavailable, Unauthorized
 from app.core.rate_limit import hit
@@ -42,7 +42,7 @@ GITHUB_API = "https://api.github.com"
 
 
 async def _login_rate_limit(request: Request) -> None:
-    ip = request.client.host if request.client else "unknown"
+    ip = client_ip(request) or "unknown"
     await hit(f"login:{ip}", get_settings().login_rate_limit_per_minute)
 
 
@@ -63,6 +63,8 @@ async def register(
 
 async def _password_login(uow: UoW, email: str, password: str, slug: str | None) -> TokenPair:
     session = uow.session
+    # Per-account limit on top of the per-IP one, against password spraying from many IPs.
+    await hit(f"login-account:{email.lower()[:100]}", get_settings().login_rate_limit_per_minute)
     user = await session.scalar(select(User).where(User.email == email.lower()))
     # verify_password always runs Argon2, so unknown e-mails take as long as wrong passwords.
     if not verify_password(password, user.password_hash if user else None) or user is None:

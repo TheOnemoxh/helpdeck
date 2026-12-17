@@ -35,16 +35,41 @@ def sign(secret: str, timestamp: int, body: bytes) -> str:
     return f"t={timestamp},v1={mac.hexdigest()}"
 
 
-async def ensure_public_destination(url: str) -> None:
-    """Refuse to call private, loopback or link-local addresses (SSRF protection)."""
+async def ensure_public_destination(url: str) -> str | None:
+    """Refuse to call private, loopback or link-local addresses (SSRF protection).
+
+    Returns the vetted IP address to connect to (production only). The request is then pinned
+    to that address, so a DNS answer that changes between the check and the connection
+    (DNS rebinding) cannot redirect it to an internal host.
+    """
     if get_settings().environment != "production":
-        return
-    host = urlparse(url).hostname or ""
-    infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
+        return None
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    if parsed.scheme not in ("http", "https") or not host:
+        raise BlockedDestination("Only http and https URLs with a host are allowed")
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise BlockedDestination(f"{host} does not resolve") from exc
+    addresses = [ipaddress.ip_address(info[4][0]) for info in infos]
+    for ip in addresses:
         if not ip.is_global:
             raise BlockedDestination(f"{host} resolves to a non-public address")
+    return str(addresses[0])
+
+
+def pinned_request(url: str, address: str | None) -> tuple[str, dict[str, str], dict[str, str]]:
+    """URL, extra headers and transport extensions that connect to `address` for `url`."""
+    if address is None:
+        return url, {}, {}
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    literal = f"[{address}]" if ":" in address else address
+    port = f":{parsed.port}" if parsed.port else ""
+    host_header = (f"[{host}]" if ":" in host else host) + port
+    url = parsed._replace(netloc=literal + port).geturl()
+    return url, {"Host": host_header}, {"sni_hostname": host}
 
 
 def backoff(attempts: int) -> timedelta:
@@ -69,11 +94,14 @@ async def deliver(
     timestamp = int(time.time())
     delivery.attempts += 1
     try:
-        await ensure_public_destination(endpoint.url)
+        address = await ensure_public_destination(endpoint.url)
+        target, pin_headers, extensions = pinned_request(endpoint.url, address)
         response = await client.post(
-            endpoint.url,
+            target,
             content=body,
+            extensions=extensions,
             headers={
+                **pin_headers,
                 "Content-Type": "application/json",
                 "User-Agent": "Helpdeck-Webhooks/1.0",
                 "Helpdeck-Event": delivery.event,
@@ -81,6 +109,7 @@ async def deliver(
                 "Helpdeck-Signature": sign(endpoint.secret, timestamp, body),
             },
             timeout=10,
+            follow_redirects=False,
         )
         delivery.response_status = response.status_code
         if 200 <= response.status_code < 300:

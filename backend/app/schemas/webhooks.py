@@ -9,8 +9,15 @@ from app.services.events import EVENT_TYPES
 
 
 class WebhookCreate(BaseModel):
-    url: HttpUrl
+    url: HttpUrl = Field(max_length=2000)
     events: list[str] = Field(min_length=1)
+
+    @field_validator("url")
+    @classmethod
+    def no_credentials(cls, value: HttpUrl) -> HttpUrl:
+        if value.username or value.password:
+            raise ValueError("Put credentials in the receiver, not in the URL")
+        return value
 
     @field_validator("events")
     @classmethod
