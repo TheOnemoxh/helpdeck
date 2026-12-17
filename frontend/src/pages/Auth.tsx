@@ -60,6 +60,12 @@ function AuthShell({ title, children }: { title: string; children: ReactNode }) 
   )
 }
 
+const GITHUB_LOGIN = import.meta.env.VITE_GITHUB_LOGIN === 'true'
+const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === 'true'
+// Public demo account seeded by backend/app/scripts/seed.py (reset daily).
+const DEMO_EMAIL = 'demo@northwind-demo.com'
+const DEMO_PASSWORD = 'helpdeck-demo-2026'
+
 function GithubButton() {
   const [error, setError] = useState<unknown>(null)
   return (
@@ -115,9 +121,27 @@ export function LoginPage() {
           {login.isPending ? 'Signing in…' : 'Sign in'}
         </Button>
       </form>
+      {DEMO_MODE && (
+        <div className="mt-4 rounded-md border border-line bg-canvas p-3 text-sm">
+          <p className="text-muted">
+            Try the demo workspace as its owner: <span className="font-mono">{DEMO_EMAIL}</span>
+          </p>
+          <Button
+            type="button"
+            variant="secondary"
+            className="mt-2 w-full"
+            onClick={() => {
+              setEmail(DEMO_EMAIL)
+              setPassword(DEMO_PASSWORD)
+            }}
+          >
+            Fill in the demo account
+          </Button>
+        </div>
+      )}
       <div className="my-6 border-t border-line" />
       <div className="space-y-3">
-        <GithubButton />
+        {GITHUB_LOGIN && <GithubButton />}
         <p className="text-center text-sm text-muted">
           New to Helpdeck?{' '}
           <Link to="/register" className="font-semibold text-signal hover:underline">

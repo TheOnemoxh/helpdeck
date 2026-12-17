@@ -8,6 +8,8 @@
 
 **Helpdeck is a multi-tenant customer-support SaaS.** Companies sign up, invite their team, receive tickets from customers and track how quickly each one gets a first reply. Every workspace's data is isolated by PostgreSQL itself, not just by `WHERE` clauses in the code.
 
+**Live demo: [helpdeck-web.vercel.app](https://helpdeck-web.vercel.app)**. Use "Fill in the demo account" on the sign-in page to enter the Northwind Outfitters workspace as its owner, or create your own workspace. The demo resets every day, sends no real e-mail and switches plans without payment.
+
 ![Demo: signing in, triaging the queue and replying to an overdue ticket](docs/demo.gif)
 
 ## Highlights
