@@ -85,7 +85,8 @@ async def test_network_errors_are_recorded(client, register, new_ticket, job_rec
     respx.post(HOOK_URL).mock(side_effect=httpx.ConnectError("refused"))
     delivery = await _deliver(tenant_id, delivery_id)
     assert delivery.status is DeliveryStatus.PENDING
-    assert "ConnectError" in delivery.last_error
+    # Generic on purpose: details would turn deliveries into an internal port scanner.
+    assert delivery.last_error == "Connection failed"
 
 
 async def test_ssrf_guard_blocks_private_addresses(monkeypatch) -> None:

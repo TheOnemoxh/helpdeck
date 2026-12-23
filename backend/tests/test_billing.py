@@ -42,8 +42,15 @@ def gateway():
     app.dependency_overrides.clear()
 
 
-def _event(event_id: str, type_: str, obj: dict[str, Any]) -> bytes:
-    return json.dumps({"id": event_id, "type": type_, "data": {"object": obj}}).encode()
+def _event(event_id: str, type_: str, obj: dict[str, Any], created: int | None = None) -> bytes:
+    return json.dumps(
+        {
+            "id": event_id,
+            "type": type_,
+            "created": created or int(time.time()),
+            "data": {"object": obj},
+        }
+    ).encode()
 
 
 async def _post_event(client: AsyncClient, payload: bytes, signature: str = "valid"):
@@ -99,6 +106,7 @@ async def test_subscription_lifecycle(client: AsyncClient, register, gateway) ->
             "client_reference_id": tenant_id,
             "customer": "cus_123",
             "subscription": "sub_1",
+            "payment_status": "paid",
             "metadata": {"plan": "pro"},
         },
     )
@@ -161,7 +169,12 @@ async def test_upgrade_raises_limits(client: AsyncClient, register, gateway) -> 
         _event(
             "evt_9",
             "checkout.session.completed",
-            {"client_reference_id": tenant_id, "customer": "cus_9", "metadata": {"plan": "pro"}},
+            {
+                "client_reference_id": tenant_id,
+                "customer": "cus_9",
+                "payment_status": "paid",
+                "metadata": {"plan": "pro"},
+            },
         ),
     )
     assert (

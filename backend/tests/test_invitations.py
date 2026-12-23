@@ -28,6 +28,7 @@ async def test_invitation_flow_for_new_user(client: AsyncClient, register, job_r
         "email": "new@acme.com",
         "role": "agent",
         "account_exists": False,
+        "account_has_password": False,
     }
     res = await client.post(
         "/api/v1/invitations/accept", json={"token": token, "name": "New", "password": PASSWORD}
@@ -104,6 +105,7 @@ async def test_revoke_invitation(client: AsyncClient, register, job_recorder) ->
 
 async def test_email_is_sent_only_after_commit(client: AsyncClient, register, job_recorder) -> None:
     owner = await register()
+    job_recorder.calls.clear()  # the sign-up confirmation e-mail
     # A rejected invitation (bad role for an agent-level actor is impossible here, so use a
     # conflict) must not leave an e-mail job behind.
     await client.post(

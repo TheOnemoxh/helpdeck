@@ -68,7 +68,7 @@ async def test_failed_inline_delivery_does_not_fail_request_and_cron_retries(
     res = await client.get(
         "/api/v1/internal/cron", headers={"Authorization": "Bearer cron-test-secret"}
     )
-    assert res.json() == {"sla_breached": 0, "webhooks_retried": 1, "demo_reset": True}
+    assert res.json() == {"sla_breached": 0, "webhooks_retried": 1, "demo_sandboxes_removed": 0}
     deliveries = (
         await client.get(f"/api/v1/webhooks/{hook['id']}/deliveries", headers=owner.headers)
     ).json()
@@ -114,10 +114,17 @@ async def test_demo_returns_invite_link_and_switches_plans(
     owner = await register()
     res = await client.post(
         "/api/v1/invitations",
-        json={"email": "new@acme.com", "role": "agent"},
+        json={"email": "new@example.com", "role": "agent"},
         headers=owner.headers,
     )
     assert "/invite?token=" in res.json()["invite_url"]
+    # A real person's address never gets its link on screen: the inviter could accept it.
+    res = await client.post(
+        "/api/v1/invitations",
+        json={"email": "someone@gmail.com", "role": "agent"},
+        headers=owner.headers,
+    )
+    assert res.json()["invite_url"] is None
 
     res = await client.post(
         "/api/v1/billing/demo-plan", json={"plan": "pro"}, headers=owner.headers
