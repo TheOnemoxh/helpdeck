@@ -77,3 +77,6 @@ class Comment(UUIDPk, Timestamps, Base):
     )
     body: Mapped[str] = mapped_column(Text)
     internal: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Who wrote it: "agent" (a team member), "integration" (an API key) or "requester"
+    # (the customer, by e-mail or forwarded by an integration). Only agents stop the SLA clock.
+    author_type: Mapped[str] = mapped_column(String(16), default="agent", server_default="agent")

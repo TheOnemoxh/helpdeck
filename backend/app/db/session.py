@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
+import structlog
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -51,7 +52,8 @@ def get_engine() -> AsyncEngine:
 
 def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
     get_engine()
-    assert _sessionmaker is not None
+    if _sessionmaker is None:  # pragma: no cover - get_engine always sets it
+        raise RuntimeError("Session factory not initialised")
     return _sessionmaker
 
 
@@ -82,10 +84,15 @@ class UnitOfWork:
         self._after_commit.append(fn)
 
     async def run_after_commit(self) -> None:
+        # The transaction is already committed: a failing side effect (broker down, SMTP
+        # error) is logged and must not turn the request into an error the client retries.
         for fn in self._after_commit:
-            result = fn()
-            if isinstance(result, Awaitable):
-                await result
+            try:
+                result = fn()
+                if isinstance(result, Awaitable):
+                    await result
+            except Exception:
+                structlog.get_logger("jobs").exception("after_commit.failed")
         self._after_commit.clear()
 
 

@@ -4,6 +4,7 @@ import { ErrorText, Spinner } from '../components/ui'
 import { post } from '../lib/api'
 import { useAuth } from '../lib/auth-context'
 import type { TokenPair } from '../lib/types'
+import { GITHUB_BROWSER_KEY } from './Auth'
 
 export function GithubCallbackPage() {
   const [params] = useSearchParams()
@@ -16,7 +17,9 @@ export function GithubCallbackPage() {
     // The OAuth code is single use, so guard against React running the effect twice.
     if (started.current) return
     started.current = true
-    post<TokenPair>('/auth/github/callback', { code: params.get('code'), state: params.get('state') })
+    const browserKey = sessionStorage.getItem(GITHUB_BROWSER_KEY) ?? ''
+    sessionStorage.removeItem(GITHUB_BROWSER_KEY)
+    post<TokenPair>('/auth/github/callback', { code: params.get('code'), state: params.get('state'), browser_key: browserKey })
       .then(signIn)
       .then(() => navigate('/', { replace: true }))
       .catch(setError)

@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import AliasChoices, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_JWT_SECRET = "change-me-in-production-please-32b"  # noqa: S105  (refused in production)
@@ -49,14 +49,30 @@ class Settings(BaseSettings):
     # Behind a transaction-mode pooler (Supabase Supavisor, PgBouncer) prepared statements
     # must not be cached per connection.
     db_transaction_pooler: bool = False
-    # Public demo: plans can be switched without payment and invitation links are returned.
+    # Public demo: every visitor gets a private sandbox workspace that expires, plans can be
+    # switched without payment and invitation links to demo addresses are shown on screen.
     demo_mode: bool = False
-    cron_secret: SecretStr = SecretStr("")
+    demo_sandbox_hours: int = 2
+    # Vercel Cron sends `Authorization: Bearer $CRON_SECRET`, so that name is accepted too.
+    cron_secret: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias=AliasChoices("HELPDECK_CRON_SECRET", "CRON_SECRET"),
+    )
     # Bearer token for /metrics. In production the endpoint is hidden unless this is set.
     metrics_token: SecretStr = SecretStr("")
     # Header carrying the real client IP, set by a trusted proxy that overwrites it
     # (e.g. "x-real-ip" on Vercel). Empty means the TCP peer address.
     client_ip_header: str = ""
+
+    # Hosts that skip the SSRF guard for webhooks (local receivers in development or tests).
+    webhook_allowed_hosts: list[str] = Field(default_factory=list)
+    # Seconds a webhook receiver gets to answer. Kept short when deliveries run inline.
+    webhook_timeout_seconds: float = 10.0
+
+    # Two-way e-mail: replies go out with a Reply-To on this domain, and the inbound webhook
+    # (POST /api/v1/inbound/email, signed with the secret) turns answers into comments.
+    inbound_email_domain: str = ""
+    inbound_email_secret: SecretStr = SecretStr("")
 
     rate_limit_per_minute: int = 120
     login_rate_limit_per_minute: int = 10
@@ -71,10 +87,12 @@ class Settings(BaseSettings):
             problems.append("HELPDECK_JWT_SECRET must be a random value of at least 32 characters")
         if ":helpdeck_app@" in self.database_url or "@localhost" in self.database_url:
             problems.append("HELPDECK_DATABASE_URL still uses the local development credentials")
-        for name in ("cron_secret", "metrics_token"):
+        for name in ("cron_secret", "metrics_token", "inbound_email_secret"):
             value = getattr(self, name).get_secret_value()
             if value and len(value) < 32:
                 problems.append(f"HELPDECK_{name.upper()} must be at least 32 characters")
+        if self.inbound_email_domain and not self.inbound_email_secret.get_secret_value():
+            problems.append("HELPDECK_INBOUND_EMAIL_SECRET is required with an inbound domain")
         if any(origin == "*" for origin in self.cors_origins):
             problems.append("HELPDECK_CORS_ORIGINS must list explicit origins")
         if problems:
@@ -88,6 +106,19 @@ class Settings(BaseSettings):
     @property
     def stripe_enabled(self) -> bool:
         return bool(self.stripe_secret_key.get_secret_value())
+
+    @property
+    def webhook_timeout(self) -> float:
+        # Inline deliveries run inside a user's request: keep them short.
+        return (
+            min(self.webhook_timeout_seconds, 3.0)
+            if self.job_mode == "inline"
+            else (self.webhook_timeout_seconds)
+        )
+
+    @property
+    def inbound_email_enabled(self) -> bool:
+        return bool(self.inbound_email_domain and self.inbound_email_secret.get_secret_value())
 
     @property
     def github_enabled(self) -> bool:

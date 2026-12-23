@@ -27,6 +27,11 @@ class Tenant(UUIDPk, Timestamps, Base):
     stripe_subscription_id: Mapped[str | None] = mapped_column(String(64))
     subscription_status: Mapped[str | None] = mapped_column(String(32))
     current_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Creation time of the newest Stripe subscription event applied (Stripe may deliver out of
+    # order, so older events are ignored).
+    stripe_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Public demo sandboxes are deleted after this moment.
+    demo_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class SlaPolicy(UUIDPk, Base):

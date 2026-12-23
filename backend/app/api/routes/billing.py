@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -69,11 +70,16 @@ async def checkout(body: CheckoutIn, uow: UoW, principal: Owner, gateway: Gatewa
         raise AppError(f"You are already on the {body.plan.value} plan")
     if tenant.stripe_customer_id is None:
         user = await uow.session.get(User, principal.user_id) if principal.user_id else None
-        tenant.stripe_customer_id = gateway.create_customer(
-            email=user.email if user else "", name=tenant.name, tenant_id=str(tenant.id)
+        # The Stripe SDK is blocking: run its HTTP calls off the event loop.
+        tenant.stripe_customer_id = await asyncio.to_thread(
+            gateway.create_customer,
+            email=user.email if user else "",
+            name=tenant.name,
+            tenant_id=str(tenant.id),
         )
     frontend = get_settings().frontend_url
-    url = gateway.create_checkout(
+    url = await asyncio.to_thread(
+        gateway.create_checkout,
         customer_id=tenant.stripe_customer_id,
         plan=body.plan,
         tenant_id=str(tenant.id),
@@ -101,7 +107,8 @@ async def portal(uow: UoW, principal: Owner, gateway: Gateway) -> RedirectOut:
     tenant = await tenant_service.get_tenant(uow.session, principal.tenant_id)
     if tenant.stripe_customer_id is None:
         raise AppError("This workspace has no billing account yet")
-    url = gateway.create_portal(
+    url = await asyncio.to_thread(
+        gateway.create_portal,
         customer_id=tenant.stripe_customer_id,
         return_url=f"{get_settings().frontend_url}/billing",
     )
@@ -168,34 +175,56 @@ async def stripe_webhook(
 
     obj: dict[str, Any] = event["data"]["object"]
     event_type: str = event["type"]
+    created = datetime.fromtimestamp(int(event.get("created") or 0), UTC)
     if event_type == "checkout.session.completed":
-        tenant_id = obj.get("client_reference_id")
-        tenant = await session.get(Tenant, uuid.UUID(tenant_id)) if tenant_id else None
-        if tenant is not None:
+        tenant = await _tenant_from_reference(uow, obj.get("client_reference_id"))
+        # Asynchronous payment methods complete the checkout before the money arrives; the
+        # plan changes on the subscription events (or async_payment_succeeded) instead.
+        if tenant is not None and obj.get("payment_status") in ("paid", "no_payment_required"):
             tenant.stripe_customer_id = obj.get("customer") or tenant.stripe_customer_id
             tenant.stripe_subscription_id = obj.get("subscription")
-            purchased = Plan(obj.get("metadata", {}).get("plan", Plan.PRO.value))
+            meta_plan = obj.get("metadata", {}).get("plan", Plan.PRO.value)
+            purchased = Plan(meta_plan) if meta_plan in Plan._value2member_map_ else Plan.PRO
             await _apply_plan(uow, tenant, purchased, "active", event_type)
-    elif event_type in ("customer.subscription.created", "customer.subscription.updated"):
+    elif event_type in (
+        "customer.subscription.created",
+        "customer.subscription.updated",
+        "customer.subscription.deleted",
+    ):
         tenant = await session.scalar(
-            select(Tenant).where(Tenant.stripe_customer_id == obj.get("customer"))
+            select(Tenant).where(Tenant.stripe_customer_id == obj.get("customer")).with_for_update()
         )
-        plan = _subscription_plan(obj)
-        if tenant is not None and plan is not None:
-            tenant.stripe_subscription_id = obj.get("id")
-            tenant.current_period_end = _period_end(obj)
-            effective = (
-                plan if obj.get("status") in ("active", "trialing", "past_due") else Plan.FREE
-            )
-            await _apply_plan(uow, tenant, effective, obj.get("status"), event_type)
-    elif event_type == "customer.subscription.deleted":
-        tenant = await session.scalar(
-            select(Tenant).where(Tenant.stripe_customer_id == obj.get("customer"))
-        )
-        if tenant is not None:
+        if tenant is None:
+            return {"status": "ignored"}
+        # Stripe does not guarantee order: never let an older event undo a newer one.
+        if tenant.stripe_event_at is not None and created < tenant.stripe_event_at:
+            log.info("stripe.event_out_of_order", type=event_type, id=event["id"])
+            return {"status": "stale"}
+        tenant.stripe_event_at = created
+        if event_type == "customer.subscription.deleted":
             tenant.stripe_subscription_id = None
             tenant.current_period_end = None
             await _apply_plan(uow, tenant, Plan.FREE, "canceled", event_type)
+        else:
+            plan = _subscription_plan(obj)
+            if plan is not None:
+                tenant.stripe_subscription_id = obj.get("id")
+                tenant.current_period_end = _period_end(obj)
+                effective = (
+                    plan if obj.get("status") in ("active", "trialing", "past_due") else Plan.FREE
+                )
+                await _apply_plan(uow, tenant, effective, obj.get("status"), event_type)
     else:
         log.info("stripe.event_ignored", type=event_type)
     return {"status": "processed"}
+
+
+async def _tenant_from_reference(uow: UoW, reference: object) -> Tenant | None:
+    if not isinstance(reference, str):
+        return None
+    try:
+        tenant_id = uuid.UUID(reference)
+    except ValueError:
+        log.warning("stripe.bad_client_reference")
+        return None
+    return await uow.session.get(Tenant, tenant_id)

@@ -113,6 +113,7 @@ async def test_password_spraying_from_many_ips_hits_the_account_limit(
     client: AsyncClient, register, monkeypatch
 ) -> None:
     monkeypatch.setattr(get_settings(), "client_ip_header", "x-real-ip")
+    monkeypatch.setattr(get_settings(), "login_rate_limit_per_minute", 4)
     await register()
     statuses = [
         (
@@ -122,9 +123,11 @@ async def test_password_spraying_from_many_ips_hits_the_account_limit(
                 headers={"X-Real-IP": f"203.0.113.{i}"},
             )
         ).status_code
-        for i in range(12)
+        for i in range(22)
     ]
-    assert 429 in statuses
+    # One guess per IP never trips the per-IP limit, but the account-wide one (5x) does.
+    assert statuses[:20] == [401] * 20
+    assert statuses[20:] == [429, 429]
     # Other accounts from a new IP are unaffected.
     fine = await client.post(
         "/api/v1/auth/login",
@@ -162,6 +165,8 @@ async def test_webhook_connection_is_pinned_to_the_vetted_address(
     client: AsyncClient, register, new_ticket, monkeypatch
 ) -> None:
     owner = await register()
+    _fake_dns(monkeypatch, "93.184.216.34")
+    monkeypatch.setattr(get_settings(), "webhook_allowed_hosts", [])
     await client.post(
         "/api/v1/webhooks",
         json={"url": "https://hooks.example.com:8443/in", "events": ["ticket.created"]},
@@ -171,7 +176,6 @@ async def test_webhook_connection_is_pinned_to_the_vetted_address(
     monkeypatch.setattr(settings, "environment", "production")
     monkeypatch.setattr(settings, "job_mode", "inline")
     jobs.set_dispatcher(None)
-    _fake_dns(monkeypatch, "93.184.216.34")
     route = respx.post("https://93.184.216.34:8443/in").mock(return_value=httpx.Response(200))
 
     await new_ticket(owner)
@@ -202,41 +206,100 @@ async def test_metrics_hidden_in_production_unless_token(client: AsyncClient, mo
     assert ok.status_code == 200
 
 
-async def test_demo_reset_restores_the_demo_and_spares_other_workspaces(
-    client: AsyncClient, register, owner_engine, monkeypatch
+async def test_failed_logins_cannot_lock_out_the_real_owner(
+    client: AsyncClient, register, monkeypatch
 ) -> None:
-    from app.scripts.seed import DEMO_PASSWORD, seed
-
-    settings = get_settings()
-    monkeypatch.setattr(settings, "demo_mode", True)
-    monkeypatch.setattr(settings, "cron_secret", SecretStr("cron-test-secret"))
-    other = await register()
-    assert await seed()
-
-    login = await client.post(
-        "/api/v1/auth/login",
-        json={"email": "demo@northwind-demo.com", "password": DEMO_PASSWORD},
-    )
-    demo = {"Authorization": f"Bearer {login.json()['access_token']}"}
-    await client.delete("/api/v1/tickets/1", headers=demo)
-    await client.patch("/api/v1/tenant", json={"name": "Vandalised"}, headers=demo)
-
-    response = await client.get(
-        "/api/v1/internal/cron", headers={"Authorization": "Bearer cron-test-secret"}
-    )
-    assert response.json()["demo_reset"] is True
-
-    async with owner_engine.connect() as conn:
-        names = (await conn.execute(text("SELECT name FROM tenants ORDER BY name"))).scalars()
-        assert list(names) == ["Acme", "Northwind Outfitters"]
-        tickets = await conn.scalar(
-            text(
-                "SELECT count(*) FROM tickets t JOIN tenants n ON n.id = t.tenant_id "
-                "WHERE n.slug = 'northwind-outfitters'"
-            )
+    """Only failures count, per (account, IP): someone guessing from elsewhere does not stop
+    the owner's correct password."""
+    monkeypatch.setattr(get_settings(), "client_ip_header", "x-real-ip")
+    owner = await register()
+    for _ in range(10):
+        await client.post(
+            "/api/v1/auth/login",
+            json={"email": owner.email, "password": "bad-password"},
+            headers={"X-Real-IP": "203.0.113.9"},
         )
-        assert tickets == 22
-    assert (await client.get("/api/v1/auth/me", headers=other.headers)).status_code == 200
+    blocked = await client.post(
+        "/api/v1/auth/login",
+        json={"email": owner.email, "password": owner.password},
+        headers={"X-Real-IP": "203.0.113.9"},
+    )
+    assert blocked.status_code == 429
+    mine = await client.post(
+        "/api/v1/auth/login",
+        json={"email": owner.email, "password": owner.password},
+        headers={"X-Real-IP": "192.0.2.50"},
+    )
+    assert mine.status_code == 200
+    # Correct logins are not counted at all.
+    for _ in range(12):
+        ok = await client.post(
+            "/api/v1/auth/login",
+            json={"email": owner.email, "password": owner.password},
+            headers={"X-Real-IP": f"192.0.2.{60 + _}"},
+        )
+        assert ok.status_code == 200
+
+
+async def test_ssrf_guard_applies_outside_production_and_on_save(
+    client: AsyncClient, register, monkeypatch
+) -> None:
+    owner = await register()
+    monkeypatch.setattr(get_settings(), "environment", "development")
+    for url in ("http://169.254.169.254/latest", "http://127.0.0.1:6379/", "http://10.0.0.5/"):
+        res = await client.post(
+            "/api/v1/webhooks",
+            json={"url": url, "events": ["ticket.created"]},
+            headers=owner.headers,
+        )
+        assert res.status_code == 400, url
+        assert res.json()["code"] == "destination_not_allowed"
+
+
+async def test_unexpected_errors_keep_request_id_and_cors(
+    client: AsyncClient, register, monkeypatch
+) -> None:
+    owner = await register()
+
+    async def boom(*_: object, **__: object) -> None:
+        raise RuntimeError("kaboom with secret detail")
+
+    from app.services import tickets as ticket_service
+
+    monkeypatch.setattr(ticket_service, "average_first_response_minutes", boom)
+    origin = get_settings().cors_origins[0]
+    res = await client.get("/api/v1/tickets/stats", headers={**owner.headers, "Origin": origin})
+    assert res.status_code == 500
+    assert res.json() == {"detail": "Internal error", "code": "internal_error"}
+    assert res.headers["x-request-id"]
+    assert res.headers["access-control-allow-origin"] == origin
+    assert res.headers["x-content-type-options"] == "nosniff"
+
+
+async def test_deactivated_account_loses_access_everywhere(
+    client: AsyncClient, register, owner_engine
+) -> None:
+    owner = await register()
+    async with owner_engine.begin() as conn:
+        await conn.execute(text("UPDATE users SET is_active = false"))
+    assert (await client.get("/api/v1/auth/me", headers=owner.headers)).status_code == 401
+    refreshed = await client.post(
+        "/api/v1/auth/refresh", json={"refresh_token": owner.refresh_token}
+    )
+    assert refreshed.status_code == 401
+
+
+async def test_jwt_must_carry_issuer_and_audience(client: AsyncClient, register) -> None:
+    owner = await register()
+    claims = jwt.decode(owner.access_token, options={"verify_signature": False})
+    secret = get_settings().jwt_secret.get_secret_value()
+    for drop in ("iss", "aud"):
+        token = jwt.encode({k: v for k, v in claims.items() if k != drop}, secret, "HS256")
+        res = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+        assert res.status_code == 401, drop
+    foreign = jwt.encode({**claims, "aud": "another-service"}, secret, "HS256")
+    res = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {foreign}"})
+    assert res.status_code == 401
 
 
 async def test_malformed_filters_are_rejected_not_crashing(client: AsyncClient, register) -> None:

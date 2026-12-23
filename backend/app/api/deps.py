@@ -17,8 +17,8 @@ from app.core.errors import Forbidden, Unauthorized
 from app.core.permissions import ROLE_PERMISSIONS, Permission
 from app.core.rate_limit import hit
 from app.core.security import decode_access_token, sha256
-from app.db.session import UnitOfWork, get_sessionmaker, set_tenant
-from app.models import ApiKey, Membership
+from app.db.session import UnitOfWork, set_tenant, unit_of_work
+from app.models import ApiKey, Membership, User
 from app.models.enums import Role
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -26,11 +26,8 @@ api_key_scheme = APIKeyHeader(name="X-API-Key", auto_error=False)
 
 
 async def get_uow() -> AsyncIterator[UnitOfWork]:
-    async with get_sessionmaker()() as session:
-        uow = UnitOfWork(session)
-        async with session.begin():
-            yield uow
-        await uow.run_after_commit()
+    async with unit_of_work() as uow:
+        yield uow
 
 
 UoW = Annotated[UnitOfWork, Depends(get_uow)]
@@ -67,8 +64,11 @@ async def get_principal(
         await set_tenant(session, claims.tenant_id)
         # Re-check membership on every request: removing a member revokes access immediately,
         # and a role change takes effect without waiting for the token to expire.
+        # A deactivated account loses access at once, like a removed member.
         role = await session.scalar(
-            select(Membership.role).where(Membership.user_id == claims.user_id)
+            select(Membership.role)
+            .join(User, User.id == Membership.user_id)
+            .where(Membership.user_id == claims.user_id, User.is_active.is_(True))
         )
         if role is None:
             raise Unauthorized("Membership no longer exists")
@@ -80,7 +80,8 @@ async def get_principal(
             raise Unauthorized("Invalid API key")
         await set_tenant(session, tenant_id)
         key = await session.scalar(select(ApiKey).where(ApiKey.key_hash == key_hash))
-        assert key is not None
+        if key is None:  # revoked between the two queries
+            raise Unauthorized("Invalid API key")
         key.last_used_at = datetime.now(UTC)
         principal = Principal(tenant_id=tenant_id, role=key.role, api_key_id=key.id)
     else:

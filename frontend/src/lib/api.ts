@@ -33,29 +33,42 @@ export const tokens = {
   },
 }
 
-// One refresh at a time: concurrent 401s wait for the same promise instead of each rotating
-// the refresh token (which the server would treat as token reuse and revoke the session).
+// One refresh at a time. Within a tab, concurrent 401s share one promise; across tabs, the Web
+// Locks API serialises them. Without that, two tabs would send the same refresh token and the
+// server would treat the second use as token theft and revoke the whole session.
 let refreshing: Promise<boolean> | null = null
 
-async function refreshTokens(): Promise<boolean> {
+async function rotate(): Promise<boolean> {
   const refresh = tokens.refresh
   if (!refresh) return false
-  refreshing ??= fetch(`${API_URL}/api/v1/auth/refresh`, {
+  const res = await fetch(`${API_URL}/api/v1/auth/refresh`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ refresh_token: refresh }),
   })
-    .then(async (res) => {
-      if (!res.ok) {
-        tokens.clear()
-        return false
-      }
-      tokens.save((await res.json()) as TokenPair)
-      return true
+  if (!res.ok) {
+    // Another tab may have rotated it in the meantime: only sign out if it is still ours.
+    if (tokens.refresh === refresh) tokens.clear()
+    return Boolean(tokens.access)
+  }
+  tokens.save((await res.json()) as TokenPair)
+  return true
+}
+
+async function refreshTokens(): Promise<boolean> {
+  const before = tokens.refresh
+  if (!before) return false
+  refreshing ??= (async () => {
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
+    if (!locks) return rotate()
+    return locks.request('helpdeck-token-refresh', async () => {
+      // Re-read inside the lock: if another tab already rotated, use its new tokens.
+      if (tokens.refresh && tokens.refresh !== before) return true
+      return rotate()
     })
-    .finally(() => {
-      refreshing = null
-    })
+  })().finally(() => {
+    refreshing = null
+  })
   return refreshing
 }
 

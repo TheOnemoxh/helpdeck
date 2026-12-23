@@ -18,8 +18,17 @@ export interface TenantSummary {
   role: Role
 }
 
+export interface User {
+  id: string
+  email: string
+  name: string
+  email_verified: boolean
+  has_password: boolean
+  is_demo: boolean
+}
+
 export interface Me {
-  user: { id: string; email: string; name: string }
+  user: User
   tenant: TenantSummary
   permissions: string[]
   tenants: TenantSummary[]
@@ -50,6 +59,7 @@ export interface Page<T> {
 export interface Comment {
   id: string
   author_id: string | null
+  author_type: 'agent' | 'integration' | 'requester'
   body: string
   internal: boolean
   created_at: string
@@ -64,6 +74,7 @@ export interface TicketStats {
   unassigned_open: number
   by_priority: Record<TicketPriority, number>
   avg_first_response_minutes: number | null
+  avg_window_days: number
 }
 
 export interface Member {
@@ -148,4 +159,16 @@ export interface Billing {
   plans: PlanInfo[]
   billing_enabled: boolean
   demo_mode: boolean
+}
+
+export interface WorkspaceInfo {
+  id: string
+  name: string
+  slug: string
+  plan: Plan
+  subscription_status: string | null
+  current_period_end: string | null
+  created_at: string
+  inbound_address: string | null
+  demo_expires_at: string | null
 }

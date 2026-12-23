@@ -43,16 +43,55 @@ async def _count_postgres(key: str, window: int) -> int:
     return int(hits or 0)
 
 
-async def hit(key: str, limit: int, window_seconds: int = 60) -> None:
+_PEEK = text("SELECT hits FROM rate_limit_counters WHERE key = :key AND window_start = :window")
+
+
+async def _peek_postgres(key: str, window: int) -> int:
+    from app.db.session import get_sessionmaker
+
+    async with get_sessionmaker()() as session:
+        hits = await session.scalar(_PEEK, {"key": key, "window": window})
+    return int(hits or 0)
+
+
+async def _peek_redis(key: str, window: int) -> int:
+    value = await get_redis().get(f"rl:{key}:{window}")
+    return int(value or 0)
+
+
+def _too_many(window_seconds: int) -> HTTPException:
+    retry_after = window_seconds - int(time.time()) % window_seconds
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Rate limit exceeded",
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+async def record(key: str, window_seconds: int = 60) -> int:
+    """Counts one event in the current window and returns the new total."""
     window = int(time.time() // window_seconds)
     if get_settings().rate_limit_backend == "postgres":
-        count = await _count_postgres(key, window)
+        return await _count_postgres(key, window)
+    return await _count_redis(key, window, window_seconds)
+
+
+async def hit(key: str, limit: int, window_seconds: int = 60) -> None:
+    """Counts one request and refuses it once the window holds more than `limit`."""
+    if await record(key, window_seconds) > limit:
+        raise _too_many(window_seconds)
+
+
+async def ensure_below(key: str, limit: int, window_seconds: int = 60) -> None:
+    """Refuses when `limit` events were already recorded, without counting this one.
+
+    Used for login failures: only failed attempts are recorded, so a correct password is
+    never refused because someone else guessed wrong a few times.
+    """
+    window = int(time.time() // window_seconds)
+    if get_settings().rate_limit_backend == "postgres":
+        count = await _peek_postgres(key, window)
     else:
-        count = await _count_redis(key, window, window_seconds)
-    if count > limit:
-        retry_after = window_seconds - int(time.time()) % window_seconds
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Rate limit exceeded",
-            headers={"Retry-After": str(retry_after)},
-        )
+        count = await _peek_redis(key, window)
+    if count >= limit:
+        raise _too_many(window_seconds)

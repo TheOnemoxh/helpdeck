@@ -10,7 +10,11 @@ os.environ.setdefault(
     "postgresql+asyncpg://helpdeck:helpdeck@localhost:5432/helpdeck_test",
 )
 os.environ.setdefault("HELPDECK_REDIS_URL", "redis://localhost:6379/15")
-os.environ.setdefault("HELPDECK_JWT_SECRET", "test-secret-that-is-long-enough-for-hs256")
+os.environ.setdefault(
+    "HELPDECK_JWT_SECRET", "test-secret-that-is-long-enough-for-hs256"
+)  # gitleaks:allow
+# Local test receivers skip the SSRF guard (it still covers every other host).
+os.environ.setdefault("HELPDECK_WEBHOOK_ALLOWED_HOSTS", '["hooks.example.com"]')
 
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
@@ -31,7 +35,7 @@ from app.services import jobs
 TABLES = (
     "rate_limit_counters, audit_events, webhook_deliveries, webhook_endpoints, comments, "
     "tickets, api_keys, invitations, refresh_tokens, memberships, sla_policies, users, "
-    "tenants, stripe_events"
+    "tenants, stripe_events, user_tokens, oauth_states"
 )
 
 

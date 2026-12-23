@@ -20,6 +20,10 @@ class User(UUIDPk, Timestamps, Base):
     password_hash: Mapped[str | None] = mapped_column(String(255))
     github_id: Mapped[int | None] = mapped_column(unique=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Set once the person proved they read this mailbox (link, invitation or GitHub).
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Public demo sandboxes: visitor accounts are deleted after this moment.
+    demo_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Membership(UUIDPk, Timestamps, Base):
@@ -85,3 +89,29 @@ class ApiKey(UUIDPk, Timestamps, Base):
     )
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UserToken(UUIDPk, Timestamps, Base):
+    """Single-use links sent by e-mail (verify the address, reset the password), stored hashed."""
+
+    __tablename__ = "user_tokens"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    purpose: Mapped[str] = mapped_column(String(32))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OAuthState(Base):
+    """Pending OAuth logins: the PKCE verifier and a hash of the key held by the browser that
+    started the flow. Kept in PostgreSQL so it works on every deployment profile."""
+
+    __tablename__ = "oauth_states"
+
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    verifier: Mapped[str] = mapped_column(String(128))
+    browser_key_hash: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

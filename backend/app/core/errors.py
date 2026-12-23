@@ -3,7 +3,7 @@
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import DataError
+from sqlalchemy.exc import DataError, IntegrityError
 
 
 class AppError(Exception):
@@ -42,6 +42,11 @@ class PlanLimitReached(AppError):
     code = "plan_limit_reached"
 
 
+class UpstreamError(AppError):
+    status_code = 502
+    code = "upstream_unavailable"
+
+
 class ServiceUnavailable(AppError):
     status_code = 503
     code = "service_unavailable"
@@ -65,16 +70,21 @@ def install_error_handlers(app: FastAPI) -> None:
             status_code=422, content={"detail": "Invalid value", "code": "invalid_value"}
         )
 
-    @app.exception_handler(Exception)
-    async def _handle_unexpected(request: Request, exc: Exception) -> JSONResponse:
-        # Log the full error for operators; tell the client nothing about internals.
-        structlog.get_logger("helpdeck.errors").error(
-            "unhandled_error",
+    @app.exception_handler(IntegrityError)
+    async def _handle_conflict(request: Request, exc: IntegrityError) -> JSONResponse:
+        # Two requests raced past a "does it exist?" check; the database constraint caught
+        # the second. That is a conflict, not a server error.
+        orig = getattr(exc, "orig", None)
+        structlog.get_logger("helpdeck.errors").info(
+            "integrity_conflict",
             path=request.url.path,
-            error_type=type(exc).__name__,
-            error=str(exc)[:500],
-            exc_info=exc,
+            sqlstate=getattr(orig, "sqlstate", None),
+            constraint=getattr(getattr(orig, "__cause__", None), "constraint_name", None),
         )
         return JSONResponse(
-            status_code=500, content={"detail": "Internal error", "code": "internal_error"}
+            status_code=409,
+            content={
+                "detail": "This conflicts with existing data. Refresh and try again.",
+                "code": "conflict",
+            },
         )

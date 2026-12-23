@@ -50,7 +50,7 @@ export function OverviewPage() {
           <Stat label="Past response target" value={stats.data.breached_open} tone={stats.data.breached_open ? 'text-breach' : ''} />
           <Stat label="Unassigned" value={stats.data.unassigned_open} />
           <Stat
-            label="Average first reply"
+            label={`Average first reply, last ${stats.data.avg_window_days} days`}
             value={stats.data.avg_first_response_minutes == null ? 'None yet' : formatDuration(stats.data.avg_first_response_minutes)}
           />
         </div>

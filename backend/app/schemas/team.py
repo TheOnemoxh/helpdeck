@@ -41,12 +41,15 @@ class InvitationPreview(BaseModel):
     email: str
     role: Role
     account_exists: bool
+    account_has_password: bool = True
 
 
 class InvitationAccept(BaseModel):
     token: str
     name: str | None = Field(default=None, max_length=120)
-    password: str = Field(min_length=10, max_length=128)
+    # Required for a new account or an existing one with a password; omitted by accounts
+    # that only use GitHub, which accept while signed in instead.
+    password: str | None = Field(default=None, min_length=10, max_length=128)
 
 
 class TenantOut(BaseModel):
@@ -59,10 +62,17 @@ class TenantOut(BaseModel):
     subscription_status: str | None
     current_period_end: datetime | None
     created_at: datetime
+    # Where customers can e-mail to open tickets (when inbound e-mail is configured).
+    inbound_address: str | None = None
+    demo_expires_at: datetime | None = None
 
 
 class TenantUpdate(BaseModel):
     name: str = Field(min_length=2, max_length=120)
+
+
+class TenantDelete(BaseModel):
+    confirm_name: str = Field(max_length=120)
 
 
 class SlaPolicyOut(BaseModel):

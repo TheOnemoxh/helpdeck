@@ -8,24 +8,40 @@ from app.models.enums import DeliveryStatus
 from app.services.events import EVENT_TYPES
 
 
+def _no_credentials(value: HttpUrl | None) -> HttpUrl | None:
+    if value is not None and (value.username or value.password):
+        raise ValueError("Put credentials in the receiver, not in the URL")
+    return value
+
+
+def _known_events(value: list[str] | None) -> list[str] | None:
+    if value is None:
+        return None
+    unknown = set(value) - set(EVENT_TYPES)
+    if unknown:
+        raise ValueError(f"Unknown events: {', '.join(sorted(unknown))}")
+    return sorted(set(value))
+
+
 class WebhookCreate(BaseModel):
     url: HttpUrl = Field(max_length=2000)
     events: list[str] = Field(min_length=1)
 
-    @field_validator("url")
-    @classmethod
-    def no_credentials(cls, value: HttpUrl) -> HttpUrl:
-        if value.username or value.password:
-            raise ValueError("Put credentials in the receiver, not in the URL")
-        return value
+    _url = field_validator("url")(_no_credentials)
+    _events = field_validator("events")(_known_events)
 
-    @field_validator("events")
-    @classmethod
-    def known_events(cls, value: list[str]) -> list[str]:
-        unknown = set(value) - set(EVENT_TYPES)
-        if unknown:
-            raise ValueError(f"Unknown events: {', '.join(sorted(unknown))}")
-        return sorted(set(value))
+
+class WebhookUpdate(BaseModel):
+    url: HttpUrl | None = Field(default=None, max_length=2000)
+    events: list[str] | None = Field(default=None, min_length=1)
+    active: bool | None = None
+
+    _url = field_validator("url")(_no_credentials)
+    _events = field_validator("events")(_known_events)
+
+
+class WebhookSecret(BaseModel):
+    secret: str
 
 
 class WebhookOut(BaseModel):

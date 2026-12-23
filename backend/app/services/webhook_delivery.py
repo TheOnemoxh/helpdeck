@@ -18,6 +18,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.metrics import WEBHOOK_ATTEMPTS
 from app.db.session import set_tenant
 from app.models import WebhookDelivery, WebhookEndpoint
 from app.models.enums import DeliveryStatus
@@ -38,24 +39,26 @@ def sign(secret: str, timestamp: int, body: bytes) -> str:
 async def ensure_public_destination(url: str) -> str | None:
     """Refuse to call private, loopback or link-local addresses (SSRF protection).
 
-    Returns the vetted IP address to connect to (production only). The request is then pinned
-    to that address, so a DNS answer that changes between the check and the connection
-    (DNS rebinding) cannot redirect it to an internal host.
+    Active in every environment. Returns the vetted IP address to connect to: the request is
+    then pinned to that address, so a DNS answer that changes between the check and the
+    connection (DNS rebinding) cannot redirect it to an internal host. Hosts listed in
+    HELPDECK_WEBHOOK_ALLOWED_HOSTS (local receivers in development) skip the check and get
+    ``None``, meaning "connect normally".
     """
-    if get_settings().environment != "production":
-        return None
     parsed = urlparse(url)
-    host = parsed.hostname or ""
+    host = (parsed.hostname or "").lower()
     if parsed.scheme not in ("http", "https") or not host:
         raise BlockedDestination("Only http and https URLs with a host are allowed")
+    if host in {h.lower() for h in get_settings().webhook_allowed_hosts}:
+        return None
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        raise BlockedDestination(f"{host} does not resolve") from exc
+        raise BlockedDestination(f"{host} is not a reachable public address") from exc
     addresses = [ipaddress.ip_address(info[4][0]) for info in infos]
     for ip in addresses:
         if not ip.is_global:
-            raise BlockedDestination(f"{host} resolves to a non-public address")
+            raise BlockedDestination(f"{host} is not a reachable public address")
     return str(addresses[0])
 
 
@@ -108,22 +111,29 @@ async def deliver(
                 "Helpdeck-Delivery": str(delivery.id),
                 "Helpdeck-Signature": sign(endpoint.secret, timestamp, body),
             },
-            timeout=10,
+            timeout=get_settings().webhook_timeout,
             follow_redirects=False,
         )
         delivery.response_status = response.status_code
         if 200 <= response.status_code < 300:
+            WEBHOOK_ATTEMPTS.labels("succeeded").inc()
             delivery.status = DeliveryStatus.SUCCEEDED
             delivery.last_error = None
             delivery.next_attempt_at = None
             return delivery
+        WEBHOOK_ATTEMPTS.labels("http_error").inc()
         delivery.last_error = f"HTTP {response.status_code}"
     except BlockedDestination as exc:
+        WEBHOOK_ATTEMPTS.labels("blocked").inc()
         delivery.status = DeliveryStatus.FAILED
         delivery.last_error = str(exc)
         return delivery
     except httpx.HTTPError as exc:
-        delivery.last_error = f"{type(exc).__name__}: {exc}"[:500]
+        # Generic messages only: network error details would let a tenant map the hosts and
+        # ports reachable from the server.
+        WEBHOOK_ATTEMPTS.labels("network_error").inc()
+        timed_out = isinstance(exc, httpx.TimeoutException)
+        delivery.last_error = "Timed out" if timed_out else "Connection failed"
 
     if delivery.attempts >= MAX_ATTEMPTS:
         delivery.status = DeliveryStatus.FAILED

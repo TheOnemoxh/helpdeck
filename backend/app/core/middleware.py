@@ -1,5 +1,6 @@
 """Request id, access log, Prometheus metrics and security headers in one pure-ASGI middleware."""
 
+import json
 import time
 import uuid
 
@@ -22,6 +23,23 @@ SECURITY_HEADERS = [
 log = structlog.get_logger("http")
 
 
+def log_unexpected(path: str, exc: BaseException) -> None:
+    """Logs an unexpected error without values that may hold personal data.
+
+    Database errors carry the statement parameters (e-mails, ticket text) in their message,
+    so only the error class and SQLSTATE are kept for those.
+    """
+    orig = getattr(exc, "orig", None)
+    detail = (
+        {"sqlstate": getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)}
+        if orig is not None
+        else {"error": str(exc)[:300]}
+    )
+    structlog.get_logger("helpdeck.errors").error(
+        "unhandled_error", path=path, error_type=type(exc).__name__, exc_info=exc, **detail
+    )
+
+
 class ObservabilityMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -36,10 +54,12 @@ class ObservabilityMiddleware:
         structlog.contextvars.bind_contextvars(request_id=request_id)
         start = time.perf_counter()
         status_code = 500
+        started = False
 
         async def send_wrapper(message: Message) -> None:
-            nonlocal status_code
+            nonlocal status_code, started
             if message["type"] == "http.response.start":
+                started = True
                 status_code = message["status"]
                 message.setdefault("headers", [])
                 message["headers"] = [
@@ -51,6 +71,25 @@ class ObservabilityMiddleware:
 
         try:
             await self.app(scope, receive, send_wrapper)
+        except Exception as exc:
+            # Unexpected errors are answered here, inside CORS and with the request id and
+            # security headers, instead of by Starlette's outermost error middleware (whose
+            # bare 500 the browser would report as a CORS failure).
+            log_unexpected(scope["path"], exc)
+            if started:
+                raise
+            body = json.dumps({"detail": "Internal error", "code": "internal_error"}).encode()
+            await send_wrapper(
+                {
+                    "type": "http.response.start",
+                    "status": 500,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode()),
+                    ],
+                }
+            )
+            await send_wrapper({"type": "http.response.body", "body": body})
         finally:
             elapsed = time.perf_counter() - start
             route = scope.get("route")

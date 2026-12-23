@@ -1,6 +1,7 @@
 import asyncio
 import smtplib
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -26,8 +27,8 @@ def run[T](fn: Callable[[async_sessionmaker[AsyncSession]], Awaitable[T]]) -> T:
     retry_backoff=True,
     max_retries=5,
 )
-def send_email(to: str, subject: str, body: str) -> None:
-    job_runner.send_email_sync(to, subject, body)
+def send_email(to: str, subject: str, body: str, reply_to: str | None = None) -> None:
+    job_runner.send_email_sync(to, subject, body, reply_to)
 
 
 @celery_app.task(name=jobs.DELIVER_WEBHOOK, bind=True, max_retries=webhook_delivery.MAX_ATTEMPTS)
@@ -43,10 +44,17 @@ def check_sla() -> int:
     return run(job_runner.check_sla)
 
 
+SWEEP_GRACE = timedelta(minutes=10)
+
+
 @celery_app.task(name=jobs.RETRY_PENDING_WEBHOOKS)
 def retry_pending_webhooks() -> int:
-    """Safety net for the outbox: re-enqueue deliveries that are due or whose job was lost."""
-    pending = run(job_runner.due_webhook_deliveries)
+    """Safety net for the outbox: re-enqueue deliveries whose job or scheduled retry was lost.
+
+    Retries normally come from the delivery task itself; the grace period keeps this sweep
+    from doubling an attempt that is merely about to run.
+    """
+    pending = run(lambda maker: job_runner.due_webhook_deliveries(maker, grace=SWEEP_GRACE))
     for tenant_id, delivery_id in pending:
         jobs.enqueue(jobs.DELIVER_WEBHOOK, tenant_id, delivery_id)
     return len(pending)

@@ -15,5 +15,6 @@ COPY --from=builder --chown=helpdeck:helpdeck /app /app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
 USER helpdeck
 EXPOSE 8000
-HEALTHCHECK --interval=15s --timeout=3s CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"
+# No HEALTHCHECK here: the same image runs the API, the worker, beat and migrations, so each
+# service declares its own check in docker-compose.yml.
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
