@@ -1,0 +1,9 @@
+# Default rules, plus an allowlist for values that are public on purpose.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test-only and public demo values"
+paths = [
+  '''backend/tests/.*\.py''',  # fixed values for the test database only
+]
