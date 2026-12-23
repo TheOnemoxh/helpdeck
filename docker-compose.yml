@@ -20,7 +20,9 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
-    ports: ["5432:5432"]
+    # Published on loopback only: reachable from this machine, never from the network.
+    ports: ["127.0.0.1:5432:5432"]
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U helpdeck"]
       interval: 5s
@@ -28,14 +30,15 @@ services:
 
   redis:
     image: redis:7-alpine
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379"]
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
 
   mailpit:
-    image: axllent/mailpit:latest
-    ports: ["8025:8025"]  # web UI to read the e-mails Helpdeck sends
+    image: axllent/mailpit:v1.35.1
+    ports: ["127.0.0.1:8025:8025"]  # web UI to read the e-mails Helpdeck sends
 
   migrate:
     build: ./backend
@@ -49,6 +52,11 @@ services:
     env_file: [{ path: .env, required: false }]
     environment: *backend-env
     ports: ["8000:8000"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 15s
+      timeout: 3s
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -58,6 +66,11 @@ services:
     command: ["celery", "-A", "app.worker.celery_app", "worker", "-Q", "helpdeck", "--loglevel=INFO"]
     env_file: [{ path: .env, required: false }]
     environment: *backend-env
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d celery@$$HOSTNAME"]
+      interval: 30s
+      timeout: 10s
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -65,7 +78,9 @@ services:
   beat:
     build: ./backend
     command: ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+    env_file: [{ path: .env, required: false }]
     environment: *backend-env
+    restart: unless-stopped
     depends_on:
       redis: { condition: service_healthy }
 
@@ -74,8 +89,10 @@ services:
       context: ./frontend
       args:
         VITE_API_URL: http://localhost:8000
-    ports: ["5173:80"]
-    depends_on: [api]
+    ports: ["5173:8080"]
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
 
 volumes:
   pgdata:
