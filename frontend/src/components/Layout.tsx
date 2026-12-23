@@ -1,9 +1,10 @@
+import { useMutation } from '@tanstack/react-query'
 import clsx from 'clsx'
-import { NavLink, Navigate, Outlet, useNavigate } from 'react-router'
+import { Link, NavLink, Navigate, Outlet, useNavigate } from 'react-router'
 import { post } from '../lib/api'
 import { useAuth } from '../lib/auth-context'
 import type { TokenPair } from '../lib/types'
-import { Spinner } from './ui'
+import { ErrorText, Spinner } from './ui'
 
 const links = [
   { to: '/', label: 'Overview', end: true },
@@ -12,32 +13,70 @@ const links = [
   { to: '/settings', label: 'Settings', permission: 'settings:manage' },
   { to: '/billing', label: 'Plan and billing' },
   { to: '/audit', label: 'Activity log', permission: 'audit:read' },
+  { to: '/account', label: 'Your account' },
 ]
 
 function WorkspaceSwitcher() {
   const { me, signIn } = useAuth()
   const navigate = useNavigate()
+  const switchTo = useMutation({
+    mutationFn: (tenantId: string) => post<TokenPair>('/auth/switch-tenant', { tenant_id: tenantId }),
+    onSuccess: async (pair) => {
+      await signIn(pair)
+      navigate('/')
+    },
+  })
   if (!me) return null
   if (me.tenants.length < 2) {
     return <p className="truncate text-base font-bold text-white">{me.tenant.name}</p>
   }
   return (
-    <select
-      aria-label="Workspace"
-      className="w-full rounded-md border border-white/15 bg-white/5 px-2 py-1.5 text-sm font-semibold text-white"
-      value={me.tenant.id}
-      onChange={async (e) => {
-        const pair = await post<TokenPair>('/auth/switch-tenant', { tenant_id: e.target.value })
-        await signIn(pair)
-        navigate('/')
-      }}
-    >
-      {me.tenants.map((t) => (
-        <option key={t.id} value={t.id} className="text-ink">
-          {t.name}
-        </option>
-      ))}
-    </select>
+    <>
+      <select
+        aria-label="Workspace"
+        className="w-full rounded-md border border-white/15 bg-white/5 px-2 py-1.5 text-sm font-semibold text-white"
+        value={me.tenant.id}
+        disabled={switchTo.isPending}
+        onChange={(e) => switchTo.mutate(e.target.value)}
+      >
+        {me.tenants.map((t) => (
+          <option key={t.id} value={t.id} className="text-ink">
+            {t.name}
+          </option>
+        ))}
+      </select>
+      <ErrorText error={switchTo.error} />
+    </>
+  )
+}
+
+function Notices() {
+  const { me } = useAuth()
+  const resend = useMutation({ mutationFn: () => post('/auth/verify-email/resend') })
+  if (!me) return null
+  if (me.user.is_demo) {
+    return (
+      <p className="mb-6 rounded-md border border-signal/25 bg-signal-soft px-4 py-3 text-sm text-ink">
+        This is your private copy of the demo workspace. Change anything you like: nobody else sees it, and it is deleted
+        two hours after you started.
+      </p>
+    )
+  }
+  if (me.user.email_verified) return null
+  return (
+    <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-md border border-risk/30 bg-amber-50 px-4 py-3 text-sm">
+      <p>
+        {resend.isSuccess
+          ? `We sent a new link to ${me.user.email}.`
+          : `Confirm ${me.user.email} with the link we e-mailed you.`}
+      </p>
+      {!resend.isSuccess && (
+        <button className="font-semibold text-signal hover:underline" disabled={resend.isPending} onClick={() => resend.mutate()}>
+          Send the link again
+        </button>
+      )}
+      <ErrorText error={resend.error} />
+    </div>
   )
 }
 
@@ -77,7 +116,9 @@ export function Layout() {
             ))}
         </nav>
         <div className="mt-auto hidden border-t border-white/10 pt-4 md:block">
-          <p className="truncate text-sm font-medium text-white">{me.user.name}</p>
+          <Link to="/account" className="block truncate text-sm font-medium text-white hover:underline">
+            {me.user.name}
+          </Link>
           <p className="truncate text-xs text-white/50">{me.user.email}</p>
           <button
             className="mt-3 text-xs font-semibold text-white/70 hover:text-white"
@@ -92,6 +133,7 @@ export function Layout() {
       </aside>
       <main className="min-w-0 flex-1 px-5 py-8 md:px-10">
         <div className="mx-auto max-w-6xl">
+          <Notices />
           <Outlet />
         </div>
       </main>

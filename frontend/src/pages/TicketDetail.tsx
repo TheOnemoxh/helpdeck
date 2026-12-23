@@ -84,7 +84,11 @@ export function TicketDetailPage() {
             >
               <p className="mb-2 flex justify-between gap-4 text-sm">
                 <span className="font-semibold">
-                  {nameOf(c.author_id)}
+                  {c.author_type === 'requester'
+                    ? `${t.requester_email} (customer)`
+                    : c.author_type === 'integration'
+                      ? 'Integration (API key)'
+                      : nameOf(c.author_id)}
                   {c.internal && <span className="ml-2 font-normal text-risk">Internal note</span>}
                 </span>
                 <time className="text-muted" dateTime={c.created_at} title={formatDate(c.created_at)}>
@@ -104,7 +108,10 @@ export function TicketDetailPage() {
               comment.mutate()
             }}
           >
-            <Field label={internal ? 'Internal note (only your team sees this)' : `Reply to ${t.requester_email}`}>
+            <Field
+              label={internal ? 'Internal note (only your team sees this)' : `Reply to ${t.requester_email}`}
+              hint={internal ? undefined : 'Sent to the customer by e-mail.'}
+            >
               <Textarea required value={reply} onChange={(e) => setReply(e.target.value)} />
             </Field>
             <ErrorText error={comment.error} />

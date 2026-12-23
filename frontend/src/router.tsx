@@ -1,6 +1,9 @@
 import { createBrowserRouter } from 'react-router'
 import { Layout } from './components/Layout'
 import { AcceptInvitePage } from './pages/AcceptInvite'
+import { AccountPage } from './pages/Account'
+import { ForgotPasswordPage, ResetPasswordPage, VerifyEmailPage } from './pages/AccountLinks'
+import { NotFoundPage, RouteErrorPage } from './pages/NotFound'
 import { AuditPage } from './pages/Audit'
 import { BillingPage } from './pages/Billing'
 import { GithubCallbackPage } from './pages/GithubCallback'
@@ -12,20 +15,31 @@ import { TicketDetailPage } from './pages/TicketDetail'
 import { TicketsPage } from './pages/Tickets'
 
 export const router = createBrowserRouter([
-  { path: '/login', element: <LoginPage /> },
-  { path: '/register', element: <RegisterPage /> },
-  { path: '/invite', element: <AcceptInvitePage /> },
-  { path: '/auth/github/callback', element: <GithubCallbackPage /> },
   {
-    element: <Layout />,
+    // Any page that throws while rendering shows a message instead of a blank screen.
+    errorElement: <RouteErrorPage />,
     children: [
-      { index: true, element: <OverviewPage /> },
-      { path: 'tickets', element: <TicketsPage /> },
-      { path: 'tickets/:number', element: <TicketDetailPage /> },
-      { path: 'team', element: <TeamPage /> },
-      { path: 'settings', element: <SettingsPage /> },
-      { path: 'billing', element: <BillingPage /> },
-      { path: 'audit', element: <AuditPage /> },
+      { path: '/login', element: <LoginPage /> },
+      { path: '/register', element: <RegisterPage /> },
+      { path: '/forgot-password', element: <ForgotPasswordPage /> },
+      { path: '/reset-password', element: <ResetPasswordPage /> },
+      { path: '/verify-email', element: <VerifyEmailPage /> },
+      { path: '/invite', element: <AcceptInvitePage /> },
+      { path: '/auth/github/callback', element: <GithubCallbackPage /> },
+      {
+        element: <Layout />,
+        children: [
+          { index: true, element: <OverviewPage /> },
+          { path: 'tickets', element: <TicketsPage /> },
+          { path: 'tickets/:number', element: <TicketDetailPage /> },
+          { path: 'team', element: <TeamPage /> },
+          { path: 'settings', element: <SettingsPage /> },
+          { path: 'billing', element: <BillingPage /> },
+          { path: 'audit', element: <AuditPage /> },
+          { path: 'account', element: <AccountPage /> },
+        ],
+      },
+      { path: '*', element: <NotFoundPage /> },
     ],
   },
 ])

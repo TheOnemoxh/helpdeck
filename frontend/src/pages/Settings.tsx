@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
+import { useNavigate } from 'react-router'
 import { Button, EmptyState, ErrorText, Field, Input, PageHeader, Panel, Select } from '../components/ui'
-import { api, del, post, put } from '../lib/api'
+import { api, del, patch, post, put } from '../lib/api'
 import { useAuth } from '../lib/auth-context'
 import { formatDate, timeAgo } from '../lib/format'
-import type { ApiKey, Delivery, Role, SlaPolicy, Webhook } from '../lib/types'
+import type { ApiKey, Delivery, Role, SlaPolicy, Webhook, WorkspaceInfo } from '../lib/types'
 
 function SlaSettings() {
   const policies = useQuery({ queryKey: ['sla'], queryFn: () => api<SlaPolicy[]>('/tenant/sla-policies') })
@@ -144,6 +145,11 @@ function ApiKeys() {
 }
 
 function Deliveries({ webhookId }: { webhookId: string }) {
+  const queryClient = useQueryClient()
+  const redeliver = useMutation({
+    mutationFn: (deliveryId: string) => post(`/webhooks/${webhookId}/deliveries/${deliveryId}/redeliver`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['deliveries', webhookId] }),
+  })
   const deliveries = useQuery({
     queryKey: ['deliveries', webhookId],
     queryFn: () => api<Delivery[]>(`/webhooks/${webhookId}/deliveries?limit=10`),
@@ -162,7 +168,14 @@ function Deliveries({ webhookId }: { webhookId: string }) {
               {d.status === 'pending' && d.attempts > 0 ? `Retrying (${d.attempts} attempts)` : d.status}
             </td>
             <td className="py-1.5 pr-3 text-muted">{d.last_error ?? (d.response_status ? `HTTP ${d.response_status}` : '')}</td>
-            <td className="py-1.5 text-right text-muted">{formatDate(d.created_at)}</td>
+            <td className="py-1.5 pr-3 text-right text-muted">{formatDate(d.created_at)}</td>
+            <td className="py-1.5 text-right">
+              {d.status !== 'pending' && (
+                <button className="text-xs font-semibold text-signal hover:underline" onClick={() => redeliver.mutate(d.id)}>
+                  Send again
+                </button>
+              )}
+            </td>
           </tr>
         ))}
       </tbody>
@@ -189,11 +202,16 @@ function Webhooks() {
     mutationFn: (id: string) => post(`/webhooks/${id}/test`),
     onSuccess: (_, id) => queryClient.invalidateQueries({ queryKey: ['deliveries', id] }),
   })
+  const toggle = useMutation({
+    mutationFn: (hook: Webhook) => patch<Webhook>(`/webhooks/${hook.id}`, { active: !hook.active }),
+    onSuccess: invalidate,
+  })
+  const rotate = useMutation({ mutationFn: (id: string) => post<{ secret: string }>(`/webhooks/${id}/rotate-secret`) })
   return (
     <Panel title="Webhooks">
       <p className="mb-4 text-sm text-muted">
         Helpdeck POSTs a signed JSON event to your URL. Verify the <code>Helpdeck-Signature</code> header with the
-        endpoint secret. Failed deliveries are retried for about 2.5 hours.
+        endpoint secret. Failed deliveries are tried up to 6 times, with longer waits between attempts.
       </p>
       <form
         className="space-y-4"
@@ -225,16 +243,26 @@ function Webhooks() {
       </form>
       <div className="mt-6 space-y-4">
         {create.data?.secret && <SecretOnce label="Signing secret" value={create.data.secret} />}
+        {rotate.data?.secret && <SecretOnce label="New signing secret (the old one no longer works)" value={rotate.data.secret} />}
+        <ErrorText error={toggle.error ?? rotate.error ?? test.error ?? remove.error} />
         {hooks.data?.map((h) => (
           <div key={h.id} className="rounded-md border border-line p-4">
             <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="truncate font-medium">{h.url}</p>
-                <p className="text-sm text-muted">{h.events.join(', ')}</p>
+                <p className="text-sm text-muted">
+                  {h.active ? h.events.join(', ') : 'Paused: no events are sent'}
+                </p>
               </div>
-              <div className="flex gap-2">
-                <Button variant="secondary" onClick={() => test.mutate(h.id)}>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" onClick={() => test.mutate(h.id)} disabled={!h.active}>
                   Send test event
+                </Button>
+                <Button variant="ghost" onClick={() => toggle.mutate(h)}>
+                  {h.active ? 'Pause' : 'Resume'}
+                </Button>
+                <Button variant="ghost" onClick={() => rotate.mutate(h.id)}>
+                  New secret
                 </Button>
                 <Button variant="ghost" onClick={() => remove.mutate(h.id)}>
                   Delete
@@ -249,6 +277,56 @@ function Webhooks() {
   )
 }
 
+function InboundEmail() {
+  const workspace = useQuery({ queryKey: ['tenant'], queryFn: () => api<WorkspaceInfo>('/tenant') })
+  if (!workspace.data?.inbound_address) return null
+  return (
+    <Panel title="Support e-mail">
+      <p className="mb-3 text-sm text-muted">
+        Mail sent to this address opens a ticket. Forward your public support address to it. Customers answer replies by
+        e-mail, and their answers land on the ticket.
+      </p>
+      <code className="block break-all rounded bg-canvas px-2 py-1.5 font-mono text-xs">{workspace.data.inbound_address}</code>
+    </Panel>
+  )
+}
+
+function DeleteWorkspace() {
+  const { me, signOut } = useAuth()
+  const navigate = useNavigate()
+  const [confirm, setConfirm] = useState('')
+  const remove = useMutation({
+    mutationFn: () => api<void>('/tenant', { method: 'DELETE', body: JSON.stringify({ confirm_name: confirm }) }),
+    onSuccess: async () => {
+      await signOut()
+      navigate('/login')
+    },
+  })
+  if (!me) return null
+  return (
+    <Panel title="Delete workspace">
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault()
+          remove.mutate()
+        }}
+      >
+        <p className="text-sm text-muted">
+          Deletes {me.tenant.name} with all its tickets, members, keys and webhooks. This cannot be undone.
+        </p>
+        <Field label={`Type ${me.tenant.name} to confirm`}>
+          <Input required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+        </Field>
+        <ErrorText error={remove.error} />
+        <Button type="submit" variant="danger" disabled={remove.isPending || confirm !== me.tenant.name}>
+          Delete workspace
+        </Button>
+      </form>
+    </Panel>
+  )
+}
+
 export function SettingsPage() {
   const { can } = useAuth()
   return (
@@ -256,8 +334,10 @@ export function SettingsPage() {
       <PageHeader title="Settings" />
       <div className="space-y-6">
         <SlaSettings />
+        <InboundEmail />
         {can('api_key:manage') && <ApiKeys />}
         {can('webhook:manage') && <Webhooks />}
+        {can('tenant:delete') && <DeleteWorkspace />}
       </div>
     </>
   )

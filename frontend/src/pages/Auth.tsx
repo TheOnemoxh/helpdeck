@@ -62,9 +62,34 @@ function AuthShell({ title, children }: { title: string; children: ReactNode }) 
 
 const GITHUB_LOGIN = import.meta.env.VITE_GITHUB_LOGIN === 'true'
 const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === 'true'
-// Public demo account seeded by backend/app/scripts/seed.py (reset daily).
-const DEMO_EMAIL = 'demo@northwind-demo.com'
-const DEMO_PASSWORD = 'helpdeck-demo-2026'
+// Key that ties a GitHub sign-in to the tab that started it (checked by the API on return).
+export const GITHUB_BROWSER_KEY = 'helpdeck.github-browser-key'
+
+function DemoButton() {
+  const { signIn } = useAuth()
+  const navigate = useNavigate()
+  const start = useMutation({
+    mutationFn: () => post<TokenPair>('/demo/session'),
+    onSuccess: async (pair) => {
+      await signIn(pair)
+      navigate('/')
+    },
+  })
+  return (
+    <div className="mt-4 rounded-md border border-line bg-canvas p-3 text-sm">
+      <p className="text-muted">
+        Explore a private copy of a demo workspace as its owner. Nobody else sees your changes, and the copy is deleted
+        after two hours.
+      </p>
+      <Button type="button" variant="secondary" className="mt-2 w-full" disabled={start.isPending} onClick={() => start.mutate()}>
+        {start.isPending ? 'Preparing your demo…' : 'Try the live demo'}
+      </Button>
+      <div className="mt-2">
+        <ErrorText error={start.error} />
+      </div>
+    </div>
+  )
+}
 
 function GithubButton() {
   const [error, setError] = useState<unknown>(null)
@@ -76,7 +101,8 @@ function GithubButton() {
         className="w-full"
         onClick={async () => {
           try {
-            const { url } = await api<{ url: string }>('/auth/github/authorize')
+            const { url, browser_key } = await api<{ url: string; browser_key: string }>('/auth/github/authorize')
+            sessionStorage.setItem(GITHUB_BROWSER_KEY, browser_key)
             window.location.assign(url)
           } catch (e) {
             setError(e)
@@ -121,24 +147,12 @@ export function LoginPage() {
           {login.isPending ? 'Signing in…' : 'Sign in'}
         </Button>
       </form>
-      {DEMO_MODE && (
-        <div className="mt-4 rounded-md border border-line bg-canvas p-3 text-sm">
-          <p className="text-muted">
-            Try the demo workspace as its owner: <span className="font-mono">{DEMO_EMAIL}</span>
-          </p>
-          <Button
-            type="button"
-            variant="secondary"
-            className="mt-2 w-full"
-            onClick={() => {
-              setEmail(DEMO_EMAIL)
-              setPassword(DEMO_PASSWORD)
-            }}
-          >
-            Fill in the demo account
-          </Button>
-        </div>
-      )}
+      <p className="mt-3 text-right text-sm">
+        <Link to="/forgot-password" className="font-semibold text-signal hover:underline">
+          Forgot your password?
+        </Link>
+      </p>
+      {DEMO_MODE && <DemoButton />}
       <div className="my-6 border-t border-line" />
       <div className="space-y-3">
         {GITHUB_LOGIN && <GithubButton />}
