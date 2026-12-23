@@ -9,7 +9,7 @@ ENV VITE_API_URL=$VITE_API_URL
 RUN npm run build
 
 # Unprivileged nginx: runs as uid 101 and listens on 8080.
-FROM nginxinc/nginx-unprivileged:1.29-alpine
+FROM nginxinc/nginx-unprivileged:1.31-alpine
 ARG VITE_API_URL=http://localhost:8000
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY security-headers.conf /tmp/security-headers.conf
