@@ -14,6 +14,8 @@ from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatc
 from app.core.config import get_settings
 
 _hasher = PasswordHasher()
+JWT_ISSUER = "helpdeck"
+JWT_AUDIENCE = "helpdeck-api"
 # Used to keep login timing constant when the e-mail does not exist (prevents user enumeration).
 _DUMMY_HASH = _hasher.hash("not-a-real-password")
 
@@ -54,6 +56,8 @@ def create_access_token(user_id: uuid.UUID, tenant_id: uuid.UUID, role: str) -> 
         "iat": now,
         "exp": now + timedelta(minutes=settings.access_token_minutes),
         "type": "access",
+        "iss": JWT_ISSUER,
+        "aud": JWT_AUDIENCE,
         "jti": uuid.uuid4().hex,
     }
     return jwt.encode(
@@ -68,7 +72,9 @@ def decode_access_token(token: str) -> AccessClaims:
         token,
         settings.jwt_secret.get_secret_value(),
         algorithms=[settings.jwt_algorithm],
-        options={"require": ["exp", "sub", "tid", "role"]},
+        issuer=JWT_ISSUER,
+        audience=JWT_AUDIENCE,
+        options={"require": ["exp", "sub", "tid", "role", "iss", "aud"]},
     )
     if data.get("type") != "access":
         raise jwt.InvalidTokenError("wrong token type")

@@ -1,13 +1,16 @@
 import uuid
+from datetime import timedelta
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import ColumnElement, FunctionFilter, and_, func, or_, select
 
 from app.api.deps import Principal, UoW, client_ip, require
 from app.core.config import get_settings
+from app.core.errors import AppError
+from app.core.metrics import TICKETS_CREATED
 from app.core.permissions import Permission
-from app.models import Comment, Ticket
+from app.models import Comment, Tenant, Ticket
 from app.models.enums import TicketPriority, TicketStatus
 from app.schemas.common import Page
 from app.schemas.tickets import (
@@ -18,7 +21,7 @@ from app.schemas.tickets import (
     TicketStats,
     TicketUpdate,
 )
-from app.services import audit, events, sla
+from app.services import audit, email, events, mail_channel, sla
 from app.services import tenants as tenant_service
 from app.services import tickets as svc
 from app.services.pagination import decode_cursor, encode_cursor
@@ -78,35 +81,35 @@ async def list_tickets(
 @router.get("/stats", response_model=TicketStats)
 async def ticket_stats(uow: UoW, principal: Reader) -> TicketStats:
     session = uow.session
-    if get_settings().job_mode == "inline":
-        # Without a worker, the dashboard refresh doubles as this tenant's SLA watchdog.
+    if get_settings().job_mode == "inline" and principal.can(Permission.TICKET_WRITE):
+        # Without a worker, the dashboard refresh of a team member doubles as this tenant's
+        # SLA watchdog between the scheduled runs (read-only roles never trigger side effects).
         await sla.check_tenant(uow, principal.tenant_id)
-    by_status = dict(
-        (await session.execute(select(Ticket.status, func.count()).group_by(Ticket.status))).all()
-    )
     active = Ticket.status.in_([TicketStatus.OPEN, TicketStatus.PENDING])
-    by_priority = dict(
-        (
-            await session.execute(
-                select(Ticket.priority, func.count()).where(active).group_by(Ticket.priority)
-            )
-        ).all()
-    )
-    breached = await session.scalar(
-        select(func.count()).select_from(Ticket).where(active, Ticket.sla_breached.is_(True))
-    )
-    unassigned = await session.scalar(
-        select(func.count()).select_from(Ticket).where(active, Ticket.assignee_id.is_(None))
-    )
+
+    def count(*conditions: ColumnElement[bool]) -> FunctionFilter[int]:
+        return func.count().filter(*conditions)
+
+    # One pass over the tenant's tickets instead of one query per figure.
+    columns = [
+        *(count(Ticket.status == s).label(s.value) for s in TicketStatus),
+        count(active, Ticket.sla_breached.is_(True)).label("breached"),
+        count(active, Ticket.assignee_id.is_(None)).label("unassigned"),
+        *(count(active, Ticket.priority == p).label(f"p_{p.value}") for p in TicketPriority),
+    ]
+    row = (await session.execute(select(*columns))).one()._mapping
     return TicketStats(
-        open=by_status.get(TicketStatus.OPEN, 0),
-        pending=by_status.get(TicketStatus.PENDING, 0),
-        resolved=by_status.get(TicketStatus.RESOLVED, 0),
-        closed=by_status.get(TicketStatus.CLOSED, 0),
-        breached_open=breached or 0,
-        unassigned_open=unassigned or 0,
-        by_priority={p.value: by_priority.get(p, 0) for p in TicketPriority},
-        avg_first_response_minutes=await svc.average_first_response_minutes(uow),
+        open=row[TicketStatus.OPEN.value],
+        pending=row[TicketStatus.PENDING.value],
+        resolved=row[TicketStatus.RESOLVED.value],
+        closed=row[TicketStatus.CLOSED.value],
+        breached_open=row["breached"],
+        unassigned_open=row["unassigned"],
+        by_priority={p.value: row[f"p_{p.value}"] for p in TicketPriority},
+        avg_first_response_minutes=await svc.average_first_response_minutes(
+            uow, since=svc.now() - timedelta(days=svc.STATS_WINDOW_DAYS)
+        ),
+        avg_window_days=svc.STATS_WINDOW_DAYS,
     )
 
 
@@ -114,7 +117,7 @@ async def ticket_stats(uow: UoW, principal: Reader) -> TicketStats:
 async def create_ticket(
     body: TicketCreate, uow: UoW, principal: Writer, request: Request
 ) -> Ticket:
-    tenant = await tenant_service.get_tenant(uow.session, principal.tenant_id)
+    tenant = await tenant_service.get_tenant(uow.session, principal.tenant_id, lock=True)
     await tenant_service.ensure_ticket_quota(uow.session, tenant)
     if body.assignee_id:
         await svc.validate_assignee(uow, body.assignee_id)
@@ -143,6 +146,7 @@ async def create_ticket(
         ip=client_ip(request),
     )
     await events.emit(uow, principal.tenant_id, "ticket.created", svc.to_event(ticket))
+    TICKETS_CREATED.labels("api_key" if principal.api_key_id else "agent").inc()
     return ticket
 
 
@@ -156,8 +160,14 @@ async def update_ticket(
     number: TicketNumber, body: TicketUpdate, uow: UoW, principal: Writer, request: Request
 ) -> Ticket:
     ticket = await svc.get_by_number(uow, number, lock=True)
-    changes = body.model_dump(exclude_unset=True)
-    if "status" in changes and changes["status"] is not None:
+    # Only fields that will really change: an explicit null on a required field is ignored
+    # (and so is not reported as a change in the audit trail or the webhook).
+    changes = {
+        k: v
+        for k, v in body.model_dump(exclude_unset=True).items()
+        if v is not None or k == "assignee_id"
+    }
+    if "status" in changes:
         new_status = TicketStatus(changes["status"])
         svc.check_transition(ticket.status, new_status)
         if new_status in (TicketStatus.RESOLVED, TicketStatus.CLOSED):
@@ -166,12 +176,14 @@ async def update_ticket(
             ticket.resolved_at = None
     if changes.get("assignee_id"):
         await svc.validate_assignee(uow, changes["assignee_id"])
-    if "priority" in changes and changes["priority"] and ticket.first_response_at is None:
+    if "priority" in changes and ticket.first_response_at is None:
         ticket.sla_due_at = await svc.sla_due(uow, ticket.created_at, changes["priority"])
+        # A later deadline clears an earlier breach; an earlier one is left to the watchdog.
+        if ticket.sla_breached and (ticket.sla_due_at is None or ticket.sla_due_at > svc.now()):
+            ticket.sla_breached = False
     before = {k: getattr(ticket, k) for k in changes}
     for field, value in changes.items():
-        if value is not None or field == "assignee_id":
-            setattr(ticket, field, value)
+        setattr(ticket, field, value)
     await uow.session.flush()
     await uow.session.refresh(ticket)
     diff = {
@@ -231,41 +243,41 @@ async def list_comments(number: TicketNumber, uow: UoW, principal: Reader) -> li
 async def add_comment(
     number: TicketNumber, body: CommentCreate, uow: UoW, principal: Writer, request: Request
 ) -> Comment:
+    if body.from_requester and principal.api_key_id is None:
+        raise AppError("Only integrations (API keys) can post on behalf of the requester")
+    if body.from_requester and body.internal:
+        raise AppError("A message from the requester cannot be internal")
     ticket = await svc.get_by_number(uow, number, lock=True)
-    comment = Comment(
-        tenant_id=principal.tenant_id,
-        ticket_id=ticket.id,
-        author_id=principal.user_id,
+    if body.from_requester:
+        author_type = "requester"
+    else:
+        author_type = "integration" if principal.api_key_id else "agent"
+    comment = await svc.add_comment(
+        uow,
+        ticket,
         body=body.body,
         internal=body.internal,
+        author_type=author_type,
+        author_id=principal.user_id,
     )
-    uow.session.add(comment)
-    # The first public reply from the team stops the SLA clock.
-    if not body.internal and ticket.first_response_at is None:
-        ticket.first_response_at = svc.now()
-        if ticket.sla_due_at and ticket.first_response_at > ticket.sla_due_at:
-            ticket.sla_breached = True
-    if ticket.status is TicketStatus.OPEN and not body.internal:
-        ticket.status = TicketStatus.PENDING
-    await uow.session.flush()
-    await uow.session.refresh(comment)
     audit.record(
         uow,
         principal,
         "ticket.commented",
         target_type="ticket",
         target_id=number,
-        data={"internal": body.internal},
+        data={"internal": body.internal, "author_type": author_type},
         ip=client_ip(request),
     )
-    if not body.internal:
-        await events.emit(
+    if author_type == "agent" and not body.internal:
+        tenant = await uow.session.get(Tenant, principal.tenant_id)
+        reply_to = mail_channel.ticket_reply_address(principal.tenant_id, number)
+        footer = "\n\n--\nReply to this e-mail to answer." if reply_to else ""
+        email.send_after_commit(
             uow,
-            principal.tenant_id,
-            "ticket.commented",
-            {
-                "ticket_number": number,
-                "comment": CommentOut.model_validate(comment).model_dump(mode="json"),
-            },
+            ticket.requester_email,
+            f"Re: {ticket.subject} [#{number}]",
+            f"{body.body}{footer}\n\n{tenant.name if tenant else 'Support'} via Helpdeck",
+            reply_to=reply_to,
         )
     return comment

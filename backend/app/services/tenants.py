@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import PlanLimitReached
+from app.core.errors import NotFound, PlanLimitReached
 from app.core.plans import PLAN_LIMITS
 from app.db.session import set_tenant
 from app.models import Membership, SlaPolicy, Tenant, Ticket, User
@@ -42,9 +42,12 @@ async def memberships_of(session: AsyncSession, user_id: uuid.UUID) -> list[tupl
     return [(row.tenant_id, Role(row.role)) for row in rows]
 
 
-async def get_tenant(session: AsyncSession, tenant_id: uuid.UUID) -> Tenant:
-    tenant = await session.get(Tenant, tenant_id)
-    assert tenant is not None
+async def get_tenant(session: AsyncSession, tenant_id: uuid.UUID, *, lock: bool = False) -> Tenant:
+    """The tenant row. With ``lock``, holds it FOR UPDATE until commit: quota checks and
+    owner changes take this lock first, so concurrent requests cannot both pass a count."""
+    tenant = await session.get(Tenant, tenant_id, with_for_update=lock, populate_existing=lock)
+    if tenant is None:
+        raise NotFound("Workspace not found")
     return tenant
 
 

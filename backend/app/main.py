@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import text
 
-from app.api.routes import auth, billing, internal, team, tickets, webhooks
+from app.api.routes import auth, billing, demo, inbound, internal, team, tickets, webhooks
 from app.core.config import get_settings
 from app.core.errors import NotFound, Unauthorized, install_error_handlers
 from app.core.logging import configure_logging
@@ -35,18 +35,20 @@ def create_app() -> FastAPI:
         docs_url="/docs",
         redoc_url=None,
     )
+    # Added first, so it runs inside CORS: even a 500 it produces carries CORS headers.
+    app.add_middleware(ObservabilityMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
         allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Request-Id"],
+        expose_headers=["X-Request-Id", "Retry-After"],
     )
-    app.add_middleware(ObservabilityMiddleware)
     install_error_handlers(app)
 
     api = APIRouter(prefix="/api/v1")
-    for module in (auth, tickets, team, webhooks, billing, internal):
+    for module in (auth, tickets, team, webhooks, billing, inbound, demo, internal):
         api.include_router(module.router)
     app.include_router(api)
 

@@ -44,6 +44,9 @@ class TicketOut(BaseModel):
 class CommentCreate(BaseModel):
     body: str = Field(min_length=1, max_length=20_000)
     internal: bool = False
+    # Integrations that relay the customer's own message (chat widget, form) set this, so the
+    # message does not count as the team's first response.
+    from_requester: bool = False
 
 
 class CommentOut(BaseModel):
@@ -51,6 +54,7 @@ class CommentOut(BaseModel):
 
     id: uuid.UUID
     author_id: uuid.UUID | None
+    author_type: str
     body: str
     internal: bool
     created_at: datetime
@@ -65,3 +69,4 @@ class TicketStats(BaseModel):
     unassigned_open: int
     by_priority: dict[str, int]
     avg_first_response_minutes: float | None
+    avg_window_days: int = 30
